@@ -195,7 +195,9 @@ static bool ModOn() {
     if (!b || e < b || (e - b) / 0xC0 > 1000 || (e > b && !Readable(b, e - b))) return false;
     for (BYTE* p = b; p < e; p += 0xC0) {
         const char* n = (const char*)p;
-        if (!_strnicmp(n, "HazyBorder", 0x80) || !strncmp(n, "The Hazy Border", 15)) return true;
+        // 로컬 모드는 세이브에 '제목'으로 기록됨. 개발판 제목 "The Hazy Border (WIP)", 배포판 제목 "The Misaligned World".
+        // (0.1.0 배포 DLL 은 이 빌드에서 "The Hazy Border" 문자열만 "The Misaligned " 로 바꾼 것)
+        if (!_strnicmp(n, "HazyBorder", 0x80) || !strncmp(n, "The Hazy Border", 15) || !strncmp(n, "The Misaligned ", 15)) return true;
     }
     return false;
 }
