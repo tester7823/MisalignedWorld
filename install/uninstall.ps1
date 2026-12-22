@@ -1,4 +1,4 @@
-﻿# Hazy Border (흐릿한 경계선) - 플러그인 로더 제거 (원본 SDL2.dll 복원)
+﻿# The Misaligned World (어긋난 세계) - 플러그인 로더 제거 (원본 SDL2.dll 복원)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $game = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $here))

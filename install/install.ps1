@@ -1,4 +1,4 @@
-﻿# Hazy Border (흐릿한 경계선) - 플러그인 로더 설치
+﻿# The Misaligned World (어긋난 세계) - 플러그인 로더 설치
 # 게임 폴더 _windows\win64 의 SDL2.dll 을 SDL2_orig.dll 로 보관하고, 플러그인 로더 SDL2.dll 을 넣습니다.
 # 로더는 mods\*\dd_plugins\*.dll 과 창작마당 모드의 dd_plugins\*.dll 을 자동으로 불러옵니다.
 # (DD Preset Tools 의 dd_preset_tools.dll 도 그대로 불러옵니다.)
@@ -54,7 +54,7 @@ $logf = Join-Path $win64 'hb_install.log'
 function Note($m) { Write-Host $m; try { Add-Content -Path $logf -Value ("[" + (Get-Date).ToString('yyyy-MM-dd HH:mm:ss') + "] " + $m) -Encoding UTF8 } catch {} }
 
 # 2026-12-21 다른 모드와 꼬이지 않게:
-#  - 같은 계열 로더(DD Preset Tools / 흐릿한 경계선)는 '알려진 로더 목록'에서 더 옛날 것일 때만 새 것으로 바꿈.
+#  - 같은 계열 로더(DD Preset Tools / 어긋난 세계)는 '알려진 로더 목록'에서 더 옛날 것일 때만 새 것으로 바꿈.
 #    목록에 없는 로더(다른 모드가 넣은 더 새 로더일 수 있음)는 그대로 둠 → 서로 덮어써서 옛날 로더로 돌아가는 일 방지.
 #  - 우리 로더가 아닌 다른 모드의 SDL2.dll(가짜 SDL2)이 있으면 덮어쓰지 않고 멈춤 → 그 모드가 망가지는 일 방지.
 #  - 바꾸기 전에 지금 파일을 SDL2_loader_backup.dll 로 보관.
@@ -81,7 +81,7 @@ if (Test-PluginLoader $sdl) {
         Copy-Item $new $sdl -Force
         Note '플러그인 로더를 새 버전으로 바꿨습니다. (예전 로더는 SDL2_loader_backup.dll)'
     }
-    else { Note '이미 다른(더 새것일 수 있는) 플러그인 로더가 설치되어 있어 그대로 둡니다. 흐릿한 경계선 플러그인도 이 로더로 불러와집니다.' }
+    else { Note '이미 다른(더 새것일 수 있는) 플러그인 로더가 설치되어 있어 그대로 둡니다. 어긋난 세계 플러그인도 이 로더로 불러와집니다.' }
 } elseif (Test-RealSdl $sdl) {
     # 게임 원본 SDL2.dll (새로 설치했거나, 게임 업데이트/파일 검사로 원래대로 돌아간 경우)
     Copy-Item $sdl $orig -Force
@@ -90,7 +90,7 @@ if (Test-PluginLoader $sdl) {
     Note '플러그인 로더를 설치했습니다.'
 } elseif (Test-Path $sdl) {
     Note '다른 모드가 넣은 SDL2.dll 이 있어 설치를 멈췄습니다 (덮어쓰면 그 모드가 망가짐).'
-    Note '그 모드를 먼저 제거하거나, 스팀에서 게임 파일 무결성 검사로 원본 SDL2.dll 을 되돌린 뒤 다시 실행해 주세요. (진단 코드 HB-E07)'
+    Note '그 모드를 먼저 제거하거나, 스팀에서 게임 파일 무결성 검사로 원본 SDL2.dll 을 되돌린 뒤 다시 실행해 주세요. (진단 코드 MW-E07)'
     exit 1
 } else {
     if (-not (Test-Path $orig)) { throw 'SDL2.dll 과 SDL2_orig.dll 이 모두 없습니다. 스팀에서 게임 파일 무결성 검사 후 다시 실행해 주세요.' }
@@ -99,5 +99,5 @@ if (Test-PluginLoader $sdl) {
 }
 if (-not (Test-RealSdl $orig)) { Note '주의: SDL2_orig.dll 이 게임 원본이 아닌 것 같습니다. 게임이 안 켜지면 스팀 파일 검사 후 다시 실행해 주세요.' }
 Write-Host ''
-Write-Host '완료. 게임을 켜고 모드 목록(파란 망치)에서 흐릿한 경계선을 켜 주세요.'
+Write-Host '완료. 게임을 켜고 모드 목록(파란 망치)에서 The Misaligned World 를 켜 주세요.'
 Write-Host '게임 업데이트나 파일 검사 후에는 이 설치를 한 번 더 실행해 주세요.'
