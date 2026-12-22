@@ -1,0 +1,6 @@
+hb_trinkets.dll 빌드 (Linux, llvm-mingw)
+llvm-dlltool -m i386:x86-64 -d kernel32.def -l libk32.a
+x86_64-w64-mingw32-clang -O2 -ffreestanding -fno-builtin -fno-stack-protector -fno-asynchronous-unwind-tables -c hb_trinkets.c -o hb_trinkets.o
+ld.lld -flavor link /dll /entry:DllMainCRTStartup /nodefaultlib /machine:x64 /subsystem:windows /out:hb_trinkets.dll hb_trinkets.o libk32.a /opt:ref
+주소는 Darkest.exe 타임스탬프 0x6AE4C882 기준 (hb_trinkets.c 맨 위)
+데이터 생성: 클라우드 /home/claude/hbtk/build.py
