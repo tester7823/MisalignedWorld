@@ -34,6 +34,7 @@ Build notes are in each folder (`BUILD*.txt`, `build_hb.sh`). The C plugins are 
 (x86_64-w64-mingw32), freestanding, linked against an import library made from `kernel32.def`.
 Memory addresses are for the 64-bit Steam build of Darkest.exe.
 Some released DLLs may have been patched or rebuilt after this source snapshot; if you find a difference, please open an issue.
+The 0.1.0 `hazy_border.dll` on Nexus is the same build as the development one, with only the mod-title string it looks for changed to `The Misaligned ` (see `ModOn()` in `plugins/core/hazy.cpp`).
 Most code comments are in Korean.
 
 ---
