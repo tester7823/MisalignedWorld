@@ -1,0 +1,12 @@
+hb_wound.dll 빌드 (Linux, clang 18 + lld, 윈도우 헤더 없이)
+llvm-dlltool -m i386:x86-64 -d kernel32.def -l libkernel32.a
+clang --target=x86_64-w64-windows-gnu -O2 -ffreestanding -fno-builtin -fno-stack-protector -fno-exceptions -fno-asynchronous-unwind-tables -c hb_wound.c -o hb_wound.o
+lld-link /dll /entry:DllMainCRTStartup /nodefaultlib /machine:x64 /subsystem:windows hb_wound.o libkernel32.a /out:hb_wound.dll /opt:ref
+
+조사 결과 (Darkest.exe stamp 0x6AE4C882)
+- Actor::ApplyHealthDamageInternal = exe+0x4836A0, Hero 가상함수표 exe+0xE8A288 의 50번 칸(exe+0xE8A418)
+  인자: (this, prng&, float 피해, const eDamageType&, uint, const eDamageSourceType&, bool, Actor* 원인)
+- eDamageType: 0 unknown,1 trap,2 obstacle,3 hunger,4 attack,5 bleed,6 healing,7 poisoned,8 captor,9 ddexit,
+  10 townexit,11 death,12 heartattack,13 theblood,14 effect,15 quirkevolutiondeath,16 reflect,17 riposte,18 additionaleffect,19 burn
+- 버프 능력치 종류 번호표: exe+0x2AB84D0 (항목 0x58바이트, +0x44 바이트가 0이면 [actor+0xB70+번호*4]에 합산)
+  torch_increase_percent = 72 → [영웅+0xC90]
