@@ -1,0 +1,13 @@
+hb_rules.dll 빌드 방법 (Linux, clang 18 + lld)
+필요: mingw-w64 헤더(include + crt, _mingw.h.in -> _mingw.h), MinHook (커밋 8af6b4acae5a9388fd742b56fa79ece89d96f823)
+
+llvm-dlltool -m i386:x86-64 -d kernel32.def -l libkernel32.a
+CF="--target=x86_64-w64-windows-gnu -isystem <mingw헤더> -I<minhook>/include -O2 -ffreestanding -fno-builtin -fno-stack-protector -fno-exceptions -fno-asynchronous-unwind-tables -D_WIN32_WINNT=0x0601"
+clang $CF -c hb_rules.c -o hb_rules.o
+clang $CF -c <minhook>/src/{hook,buffer,trampoline}.c, <minhook>/src/hde/hde64.c
+lld-link /dll /entry:DllMainCRTStartup /nodefaultlib /machine:x64 /subsystem:windows /out:hb_rules.dll *.o libkernel32.a /opt:ref
+
+주소(RVA)는 Darkest.exe 타임스탬프 0x6AE4C882 기준. 게임이 업데이트되면 hb_rules.c 맨 위 RVA 를 다시 찾아야 함.
+- TownVisitStart 0x556FB0 (RaidFinish 쪽 호출 다음 주소 0x3E2500)
+- 원정 퀘스트 포인터 0x2A6E678 (+0 id, +0x44 map_name, +0x2F1 주차 넘김)
+- 효과 적용 코어 0x4C5050, 몬스터 추가 알림 0x615EC0, ApplyEffect 0x4CB4D0, 효과 이름 찾기 0x4F3E50
