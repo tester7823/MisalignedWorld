@@ -1,0 +1,21 @@
+hb_fogtray.dll 빌드 방법 (Linux, clang 18 + lld, 윈도우 헤더 필요 없음)
+llvm-dlltool -m i386:x86-64 -d kernel32.def -l libkernel32.a
+clang --target=x86_64-w64-windows-gnu -O2 -ffreestanding -fno-builtin -fno-stack-protector -fno-exceptions -fno-asynchronous-unwind-tables -c hb_fogtray.c -o hb_fogtray.o
+lld-link /dll /entry:DllMainCRTStartup /nodefaultlib /machine:x64 /subsystem:windows /out:hb_fogtray.dll hb_fogtray.o libkernel32.a /opt:ref
+
+번역 파일: python3 loc2.py 의 build() 로 hb_fogtray.string_table.xml → localization\hb_fogtray_<언어>.loc2
+  (loc2 형식: 키 해시 h*0x35+c, 512칸 버킷(해시>>23), 해시 순 정렬. 기존 hazyborder_*.loc2 를 똑같이 재현해 검증함.
+   줄바꿈 있는 문자열은 원본에서 플래그 0, 없으면 0x100 → 이 파일 문구는 줄바꿈 없이 한 줄)
+
+관련 파일 (모드 폴더)
+  dd_plugins\hb_fogtray.dll
+  overlays\tray_quirk.hb_fog.png              (24x24, 원작 진홍의 저주 tray_quirk.disease_vampire_*.png 와 같은 방식)
+  shared\quirk\hb_fogtray.quirk_library.json  (기벽 hb_fog: random_chance 0 → 무작위로 안 붙음, 설명창용)
+  localization\hb_fogtray_<언어>.loc2         (str_quirk_name_hb_fog / str_quirk_description_hb_fog)
+
+주소 (Darkest.exe stamp 0x6AE4C882)
+  0x6F2DC0 상태 줄 초기화(PostRaidStart 때): tray_quirk 그림을 찾아 (해시, 텍스처) 목록을 객체+0x1B0 에 넣음 (0x18 바이트씩)
+  0x6FBF50 아이콘 보임 판단: tray_quirk 항목이면 0x6FC716 에서 영웅 기벽 목록(Hero+0x1380, 0x38씩, [항목]+0x40 해시) 검사
+           보임 0x6FC11A (mov dil,1) / 안 보임 0x6FC11D
+  0x6FE7D9 설명창: 기벽 라이브러리(exe+0x118E108, 0x220씩, +0x40 해시)에서 정의를 찾아 이름/설명 표시
+  현재 던전 해시: 0x3F0FF0 과 같은 방식 (Raid*(0x118E2C8)→+0→+0x40, 없으면 Quest*(0x2A6E678)→+0x110→+0x40)
