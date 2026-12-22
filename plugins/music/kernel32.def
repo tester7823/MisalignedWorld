@@ -1,0 +1,14 @@
+LIBRARY KERNEL32.dll
+EXPORTS
+GetModuleHandleW
+GetModuleFileNameW
+DisableThreadLibraryCalls
+GetProcAddress
+VirtualProtect
+CreateFileW
+WriteFile
+ReadFile
+CloseHandle
+GetLocalTime
+GetTickCount64
+GetFileAttributesW

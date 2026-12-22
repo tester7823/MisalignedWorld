@@ -1,0 +1,13 @@
+hb_music.dll 빌드 (Linux clang 18 + lld, 윈도우 헤더 없이)
+llvm-dlltool -m i386:x86-64 -d kernel32.def -l libkernel32.a
+clang --target=x86_64-w64-windows-gnu -O2 -ffreestanding -fno-builtin -fno-stack-protector -fno-exceptions -fno-asynchronous-unwind-tables -c hb_music.c -o hb_music.o
+lld-link /dll /entry:DllMainCRTStartup /nodefaultlib /machine:x64 /subsystem:windows /out:hb_music.dll hb_music.o libkernel32.a /opt:ref
+
+동작: Darkest.exe(0x6AE4C882) 의 fmodstudio import 표(IAT, 0xC734B0~0xC735B8)를 가로챔.
+  게임의 이벤트 재생 함수 0x231390: guid_overrides → getEventByID → getSampleLoadingState(3 이어야 함) → createInstance
+  → setCallback(0x232dc0, DESTROYED) → start. 나중에 stop/release. 가짜 인스턴스는 release+정지 후 DESTROYED 콜백을 불러 줌.
+음악 추가: dd_plugins\music\ 에 ogg 넣고 music.txt 에 '가짜GUID | 파일 | 볼륨 | 이름' 한 줄,
+  audio\hazyborder.campaign.guid_overrides.json 에서 바꿀 이벤트의 guid_override 를 그 가짜 GUID 로.
+  (예: event:/music/mus_battle_hb_estate_room 등. 가짜 GUID 는 484d5553- 로 시작하게 새로 만들 것)
+현재: 잊혀진 왕국 전투(복도/방) = hb_kingdom_battle.ogg (천년전쟁 아이기스 OST '統帥の塔-強敵', 인코더 무음 잘라 113.8초 반복)
+  ※ 상업 게임 음악이라 개인용으로만. 모드를 공개 업로드할 때는 이 ogg 를 빼야 함
