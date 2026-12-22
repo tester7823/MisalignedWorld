@@ -1,0 +1,3 @@
+빌드: llvm-dlltool -d kernel32.def -l libkernel32.a -m i386:x86-64
+clang --target=x86_64-w64-windows-gnu -O2 -ffreestanding -fno-builtin -fno-stack-protector -mno-stack-arg-probe -c hb_castletex.c -o hb_castletex.o
+lld-link /dll /entry:DllMainCRTStartup /nodefaultlib /subsystem:windows hb_castletex.o libkernel32.a /out:hb_castletex.dll
