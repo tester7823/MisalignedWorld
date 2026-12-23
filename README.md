@@ -1,8 +1,17 @@
 # The Misaligned World — plugin source
 
 Source code of the native plugins (`dd_plugins\*.dll`) used by the Darkest Dungeon mod **The Misaligned World**.
-The mod itself (art, dungeons, monsters, text) is distributed on Nexus Mods.
-This repository only contains the code, so anyone can check what the DLL files do.
+The mod itself (art, dungeons, monsters, text and the plugin DLLs) is downloaded from the **Releases** page of this repository:
+https://github.com/tester7823/MisalignedWorld/releases
+The source code of every plugin is kept here, so anyone can check what the DLL files do.
+
+### Install
+1. Close the game.
+2. Download the zip from Releases and put the `HazyBorder` folder (keep this folder name) into `DarkestDungeon\mods\`.
+3. Run `mods\HazyBorder\install\install.bat` once (installs the plugin loader).
+4. Start the game and enable **The Misaligned World** in the mod list. A new estate is recommended.
+
+Some antivirus programs may flag the DLL files because they hook into the game. Run `install\uninstall.bat` to restore the original `SDL2.dll`.
 
 ## How the plugins are loaded
 The game cannot load code from the `mods` folder by itself. `install/install.ps1` keeps the game's
@@ -34,7 +43,7 @@ Build notes are in each folder (`BUILD*.txt`, `build_hb.sh`). The C plugins are 
 (x86_64-w64-mingw32), freestanding, linked against an import library made from `kernel32.def`.
 Memory addresses are for the 64-bit Steam build of Darkest.exe.
 Some released DLLs may have been patched or rebuilt after this source snapshot; if you find a difference, please open an issue.
-The 0.1.0 `hazy_border.dll` on Nexus is the same build as the development one, with only the mod-title string it looks for changed to `The Misaligned ` (see `ModOn()` in `plugins/core/hazy.cpp`).
+The released `hazy_border.dll` is the same build as the development one, with only the mod-title string it looks for changed to `The Misaligned ` (see `ModOn()` in `plugins/core/hazy.cpp`).
 Most code comments are in Korean.
 
 ---
@@ -42,7 +51,11 @@ Most code comments are in Korean.
 # 어긋난 세계 — 플러그인 소스
 
 다키스트 던전 모드 **어긋난 세계(The Misaligned World)** 가 쓰는 플러그인 DLL(`dd_plugins\*.dll`)의 소스입니다.
-모드 본체(그림·던전·적·글)는 넥서스 모드에서 배포하고, 여기에는 DLL 이 무엇을 하는지 누구나 확인할 수 있도록 코드만 올립니다.
+모드 전체(그림·던전·적·글·플러그인 DLL)는 이 저장소의 **Releases** 페이지에서 받습니다: https://github.com/tester7823/MisalignedWorld/releases
+DLL 이 무엇을 하는지 누구나 확인할 수 있도록 플러그인 소스도 여기에 함께 올립니다.
+
+- 설치: 게임을 끄고, 받은 zip 안의 `HazyBorder` 폴더(이름 그대로)를 `DarkestDungeon\mods\` 에 넣은 뒤 `mods\HazyBorder\install\install.bat` 을 한 번 실행하고, 게임 모드 목록에서 **The Misaligned World** 를 켭니다. 새 영지로 시작하는 것을 권장합니다.
+- 게임 코드에 연결되는 방식이라 일부 백신이 DLL 을 오탐할 수 있습니다.
 
 - 로더: 게임의 `SDL2.dll` 을 `SDL2_orig.dll` 로 보관하고 대리 로더를 넣어 `mods\*\dd_plugins\*.dll` 을 불러옵니다 (DD Preset Tools 와 같은 로더).
 - 삭제: `install/uninstall.ps1` 로 원래 `SDL2.dll` 이 돌아옵니다.
