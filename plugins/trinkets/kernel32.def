@@ -20,3 +20,4 @@ FindNextFileW
 FindClose
 LoadLibraryW
 GetEnvironmentVariableW
+CreateDirectoryW

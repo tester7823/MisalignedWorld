@@ -770,7 +770,7 @@ static int g_smithOk;
 //   dd_plugins\hb_smith_unlock.txt 에 'smitharrival <영지 키>' 를 남김. 대장장이 = 그 줄이 있고, 이번 영지 방문 중에 넣은 게 아닐 때.
 static int FlagHas(const char* pre) {
     if (!g_estKey[0] || s_eq64(g_estKey, "unknown")) return 0;
-    u16 p[540]; RelicPath(p, "hb_smith_unlock.txt");
+    u16 p[540]; SavePath(p, "hb_smith_unlock.txt");
     HANDLE h = CreateFileW(p, 0x80000000, 3, 0, 3, 0, 0);
     if (h == (HANDLE)(long long)-1) return 0;
     static char buf[8192]; DWORD rd = 0; ReadFile(h, buf, sizeof(buf) - 1, &rd, 0); CloseHandle(h); buf[rd] = 0;
@@ -788,7 +788,7 @@ static int FlagHas(const char* pre) {
 }
 static void FlagAdd(const char* pre) {
     if (!g_estKey[0] || s_eq64(g_estKey, "unknown")) return;
-    u16 p[540]; RelicPath(p, "hb_smith_unlock.txt");
+    u16 p[540]; SavePath(p, "hb_smith_unlock.txt");
     HANDLE h = CreateFileW(p, 0x00000004 /*FILE_APPEND_DATA*/, 1, 0, 4 /*OPEN_ALWAYS*/, 0, 0);
     if (h == (HANDLE)(long long)-1) return;
     char ln[120]; char* q = addStr(ln, pre); q = addStr(q, " "); q = addStr(q, g_estKey); q = addStr(q, "\r\n");

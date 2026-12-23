@@ -42,6 +42,7 @@ IMP BOOL  WINAPI FindNextFileW(HANDLE, void*);
 IMP BOOL  WINAPI FindClose(HANDLE);
 IMP void* WINAPI LoadLibraryW(const u16*);
 IMP DWORD WINAPI GetEnvironmentVariableW(const u16*, u16*, DWORD);
+IMP BOOL  WINAPI CreateDirectoryW(const u16*, void*);
 
 #define EXE_STAMP        0x6AE4C882u
 #define RVA_HERO_VT      0xE8A288u
@@ -1207,6 +1208,57 @@ static void RelicPutOpt(char** pp, const RelicOpt* t, int i, int lv) { char* p =
 static char g_relicEst[4096]; static int g_relicEstLen;   // 'estate ...' 줄들 원문
 static RelicItem g_relic[20]; static int g_relicSocket = -1, g_relicCd, g_relicLog, g_relicChecked, g_relicSig = -1;
 static void RelicPath(u16* out, const char* name) { int n = 0; while (g_dir[n]) { out[n] = g_dir[n]; n++; } for (int i = 0; name[i]; i++) out[n++] = (u16)name[i]; out[n] = 0; }
+// 2026-12-23 배포 대비: 기록 파일(hb_relics.txt, hb_smith_unlock.txt)은 모드 폴더 밖 <게임 폴더>\MisalignedWorld_save\ 에 둠
+//   -> 업데이트 때 모드 폴더를 통째로 바꾸거나 지워도 특수 장신구 보관함·대장장이 해금 기록이 남음.
+//   처음 한 번: 새 위치에 파일이 없고 예전 위치(dd_plugins\)에 있으면 복사해 옴(예전 파일은 그대로 둠).
+//   폴더를 못 만들면(권한 등) 예전처럼 dd_plugins\ 에 씀.
+static u16 g_saveDir[520]; static int g_saveInit;   // 0 = 아직, 1 = 새 위치, 2 = 예전 위치로 대신
+static int CopyFileSimple(const u16* from, const u16* to) {
+    static __attribute__((aligned(16))) u8 buf[65536];
+    HANDLE a = CreateFileW(from, 0x80000000, 1, 0, 3, 0, 0);
+    if (a == (HANDLE)(long long)-1) return 0;
+    HANDLE b = CreateFileW(to, 0x40000000, 0, 0, 1 /*CREATE_NEW*/, 0, 0);
+    if (b == (HANDLE)(long long)-1) { CloseHandle(a); return 0; }
+    int ok = 1;
+    for (;;) { DWORD rd = 0, wr = 0; if (!ReadFile(a, buf, sizeof(buf), &rd, 0)) { ok = 0; break; } if (!rd) break; if (!WriteFile(b, buf, rd, &wr, 0) || wr != rd) { ok = 0; break; } }
+    CloseHandle(a); CloseHandle(b);
+    return ok;
+}
+static void SaveDirInit(void) {
+    if (g_saveInit) return;
+    g_saveInit = 2;
+    u16* d = g_saveDir; d[0] = 0;
+    GetModuleFileNameW(0, d, 400);   // <게임>\_windows\win64\Darkest.exe
+    int n = 0; while (d[n]) n++;
+    for (int up = 0; up < 3 && n; up++) { if (n && d[n - 1] == '\\') n--; while (n && d[n - 1] != '\\') n--; }   // 파일 이름, win64, _windows 떼기
+    if (!n) { Log("기록 파일: 게임 폴더를 못 찾음 - dd_plugins 에 그대로 저장"); return; }
+    const char* sub = "MisalignedWorld_save\\"; for (int i = 0; sub[i]; i++) d[n++] = (u16)sub[i]; d[n] = 0;
+    d[n - 1] = 0; CreateDirectoryW(d, 0); d[n - 1] = '\\';
+    static u16 test[540]; { int k = 0; while (d[k]) { test[k] = d[k]; k++; } const char* f = "_write_test.tmp"; for (int i = 0; f[i]; i++) test[k++] = (u16)f[i]; test[k] = 0; }
+    HANDLE h = CreateFileW(test, 0x40000000, 0, 0, 2 /*CREATE_ALWAYS*/, 0x04000000 /*DELETE_ON_CLOSE*/, 0);
+    if (h == (HANDLE)(long long)-1) { Log("기록 파일: MisalignedWorld_save 폴더에 쓸 수 없음 - dd_plugins 에 그대로 저장"); return; }
+    CloseHandle(h);
+    g_saveInit = 1;
+    const char* names[2] = { "hb_relics.txt", "hb_smith_unlock.txt" };
+    for (int f = 0; f < 2; f++) {
+        static u16 to[540], from[540]; static __attribute__((aligned(8))) u8 fd[600];
+        int k = 0; while (d[k]) { to[k] = d[k]; k++; } for (int i = 0; names[f][i]; i++) to[k++] = (u16)names[f][i]; to[k] = 0;
+        HANDLE x = FindFirstFileW(to, fd);
+        if (x != (HANDLE)(long long)-1) { FindClose(x); continue; }
+        RelicPath(from, names[f]);
+        x = FindFirstFileW(from, fd);
+        if (x == (HANDLE)(long long)-1) continue;
+        FindClose(x);
+        char m[140]; char* p = addStr(m, "기록 파일: 예전 위치(dd_plugins)의 "); p = addStr(p, names[f]);
+        p = addStr(p, CopyFileSimple(from, to) ? " 을 MisalignedWorld_save 로 복사함" : " 복사 실패"); *p = 0; Log(m);
+    }
+    Log("기록 파일: <게임 폴더>\\MisalignedWorld_save 사용");
+}
+static void SavePath(u16* out, const char* name) {
+    SaveDirInit();
+    if (g_saveInit != 1) { RelicPath(out, name); return; }
+    int n = 0; while (g_saveDir[n]) { out[n] = g_saveDir[n]; n++; } for (int i = 0; name[i]; i++) out[n++] = (u16)name[i]; out[n] = 0;
+}
 static int KeyIdx(const RelicOpt* t, int n, const char* s, int len) {
     for (int i = 0; i < n; i++) { int k = 0; while (k < len && t[i].key[k] && t[i].key[k] == s[k]) k++; if (k == len && !t[i].key[k]) return i; }
     return -1;
@@ -1221,7 +1273,7 @@ static int OptParse(const RelicOpt* t, int n, const RelicOld* old, int nOld, con
 }
 static int ParseInt(const char* s, const char* e) { int v = 0, neg = 0; if (s < e && *s == '-') { neg = 1; s++; } while (s < e && *s >= '0' && *s <= '9') v = v * 10 + (*s++ - '0'); return neg ? -v : v; }
 static void RelicWriteDefault(void) {
-    u16 p[540]; RelicPath(p, "hb_relics.txt");
+    u16 p[540]; SavePath(p, "hb_relics.txt");
     HANDLE h = CreateFileW(p, 0x40000000, 1, 0, 1 /*CREATE_NEW*/, 0, 0);
     if (h == (HANDLE)(long long)-1) return;
     const char* t =
@@ -1230,13 +1282,12 @@ static void RelicWriteDefault(void) {
         "# item <칸 0~19> uses=<원정 사용 횟수> stat=<능력치 1> stat2=<능력치 2> pen=<패널티>\r\n"
         "# 값 = <옵션 키>:<수치 단계 1~5>  (옵션 목록은 대장간 NPC 창 '옵션 목록' 또는 gen_relic_opts.py)\r\n"
         "# estate <영지 키> u=<횟수줄 변경 수> s=<능력치1줄> t=<능력치2줄> p=<패널티줄>  (영지별 변경 횟수)\r\n"
-        "socket 0\r\n"
-        "item 0 uses=1 stat=S_DMGRECV:5 stat2=S_ACC:5 pen=P_STRESS:5\r\n";
+        "socket -1\r\n";   // 2026-12-23 배포판: 빈 보관함으로 시작 (예전엔 시험용 아이템 1개 + 소켓 0)
     DWORD w; WriteFile(h, t, (DWORD)SLen(t, 4000), &w, 0); CloseHandle(h);
-    Log("특수 아이템: 공용 보관 파일 hb_relics.txt 새로 만듦 (시험용 아이템 1개, 소켓 0)");
+    Log("특수 아이템: 공용 보관 파일 hb_relics.txt 새로 만듦 (빈 보관함)");
 }
 static int RelicLoad(void) {
-    u16 p[540]; RelicPath(p, "hb_relics.txt");
+    u16 p[540]; SavePath(p, "hb_relics.txt");
     HANDLE h = CreateFileW(p, 0x80000000, 3, 0, 3, 0, 0);
     if (h == (HANDLE)(long long)-1) { RelicWriteDefault(); h = CreateFileW(p, 0x80000000, 3, 0, 3, 0, 0); if (h == (HANDLE)(long long)-1) return 0; }
     static char buf[8192]; DWORD rd = 0; ReadFile(h, buf, sizeof(buf) - 1, &rd, 0); CloseHandle(h); buf[rd] = 0;
@@ -1442,7 +1493,7 @@ static void TryHookRaidLoad(void) {
 //   영지 칸의 그 아이템은 수량 0 으로 만들어 없앰(원작도 수량 0 이하 칸은 빈 칸으로 셈, exe+0x5D6549). 보관함 20개 꽉 차면 그대로 두고 로그.
 // 보관함 파일 전체를 다시 씀 (NPC 창에서 판매·소켓·성능 바꿀 때). 설명 줄 + socket + item + estate 줄
 static int RelicSaveAll(void) {
-    u16 pth[540]; RelicPath(pth, "hb_relics.txt");
+    u16 pth[540]; SavePath(pth, "hb_relics.txt");
     HANDLE h = CreateFileW(pth, 0x40000000, 1, 0, 2 /*CREATE_ALWAYS*/, 0, 0);
     if (h == (HANDLE)(long long)-1) { Log("특수 아이템: hb_relics.txt 다시 쓰기 실패"); return 0; }
     static char t[8192]; char* p = t;
@@ -1471,7 +1522,7 @@ static int EstateAddGold(int n) {
     return 0;
 }
 static int RelicAppendItem(int idx) {
-    u16 pth[540]; RelicPath(pth, "hb_relics.txt");
+    u16 pth[540]; SavePath(pth, "hb_relics.txt");
     HANDLE h = CreateFileW(pth, 4 /*FILE_APPEND_DATA*/, 1, 0, 4 /*OPEN_ALWAYS*/, 0, 0);
     if (h == (HANDLE)(long long)-1) return 0;
     char t[200]; char* p = addStr(t, "\r\nitem "); p = addNum(p, idx); p = addStr(p, " uses=1 stat=S_DMGRECV:5 stat2=S_ACC:5 pen=P_STRESS:5   # 노란옷의 왕 보상\r\n"); *p = 0;
