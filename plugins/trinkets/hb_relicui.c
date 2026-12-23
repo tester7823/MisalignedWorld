@@ -411,53 +411,119 @@ static int RelicRollLv(void) { int r = Rnd(100); return r < 30 ? 1 : r < 55 ? 2 
 static u16* WAdd(u16* d, const char* s) { while (*s) *d++ = (u16)(u8)*s++; *d = 0; return d; }
 static u16* WAddW(u16* d, const u16* s) { while (*s) *d++ = *s++; *d = 0; return d; }
 static int WDots(const u16* n) { return n[0] == '.' && (!n[1] || (n[1] == '.' && !n[2])); }
-static void EstKeyFind(void) {
-    static __attribute__((aligned(8))) u8 fd[600], fd2[600], fd3[600];   // WIN32_FIND_DATAW (+0 속성, +20 쓴 시각, +44 이름)
-    static u16 root[520], path[600], p2[600], p3[600]; root[0] = 0;
-    GetModuleFileNameW(0, root, 500);
-    int n = 0; while (root[n]) n++;
-    int cut = -1;
-    for (int i = 0; i + 11 <= n; i++) {
-        const char* k = "\\steamapps\\"; int j = 0;
-        for (; j < 11; j++) { u16 c = root[i + j]; if (c >= 'A' && c <= 'Z') c += 32; if (c != (u16)k[j]) break; }
-        if (j == 11) { cut = i; break; }
-    }
-    if (cut >= 0) root[cut] = 0; else WAdd(root, "C:\\Program Files (x86)\\Steam");
-    u64 best = 0; char key[64]; key[0] = 0;
-    u16* e = WAdd(WAddW(path, root), "\\userdata\\*");
+// 2026-12-23 배포 대비: 스팀 루트를 여러 곳에서 찾음 (exe 경로 \steamapps\ 앞 / 레지스트리 SteamPath·InstallPath / 기본 경로)
+//   + GOG 판 세이브(문서\Darkest\profile_N, OneDrive 문서 포함). 가장 최근에 저장된 세이브 칸을 키로 씀.
+//   스팀 키 = u<번호>_profile_N (예전과 같음, 기존 hb_relics.txt 기록 그대로 이어짐) / GOG 키 = gog_profile_N
+typedef long (__stdcall *RegGetValueWFn)(void*, const u16*, const u16*, DWORD, DWORD*, void*, DWORD*);
+static void EstScanProfiles(u16* dir, u16* dend, const char* pre, const u16* sub, u64* best, char* key) {
+    // dir = "...\" 까지 들어 있는 버퍼, dend = 그 끝. 그 아래 profile_* 폴더를 훑음
+    static __attribute__((aligned(8))) u8 fd2[600], fd3[600];
+    static u16 p3[700];
+    WAdd(dend, "profile_*");
+    HANDLE h2 = FindFirstFileW(dir, fd2);
+    *dend = 0;
+    if (h2 == (HANDLE)(long long)-1) return;
+    do {
+        u16* nm2 = (u16*)(fd2 + 44);
+        if (!(*(u32*)fd2 & 0x10)) continue;
+        u64 t = 0;
+        for (int f = 0; f < 2; f++) {
+            u16* q = WAddW(WAddW(p3, dir), nm2);
+            WAdd(q, f ? "\\persist.estate.json" : "\\persist.game.json");
+            HANDLE h3 = FindFirstFileW(p3, fd3);
+            if (h3 == (HANDLE)(long long)-1) continue;
+            FindClose(h3);
+            u64 tt = ((u64)*(u32*)(fd3 + 24) << 32) | *(u32*)(fd3 + 20); if (tt > t) t = tt;
+        }
+        if (t > *best) {
+            *best = t; char* k = key;
+            for (const char* c = pre; *c && k < key + 8; c++) *k++ = *c;
+            if (sub) for (const u16* q = sub; *q && k < key + 28; q++) *k++ = (char)*q;
+            *k++ = '_';
+            for (u16* q = nm2; *q && k < key + 60; q++) *k++ = (*q > 32 && *q < 127) ? (char)*q : '_';
+            *k = 0;
+        }
+    } while (FindNextFileW(h2, fd2));
+    FindClose(h2);
+}
+static int EstSameW(const u16* a, const u16* b) {
+    for (;; a++, b++) { u16 x = *a, y = *b; if (x >= 'A' && x <= 'Z') x += 32; if (y >= 'A' && y <= 'Z') y += 32; if (x == '/') x = '\\'; if (y == '/') y = '\\'; if (x != y) return 0; if (!x) return 1; }
+}
+static void EstScanSteamRoot(const u16* root, u64* best, char* key) {
+    static __attribute__((aligned(8))) u8 fd[600];
+    static u16 path[600], p2[700];
+    if (!root[0]) return;
+    WAdd(WAddW(path, root), "\\userdata\\*");
     HANDLE h1 = FindFirstFileW(path, fd);
-    if (h1 == (HANDLE)(long long)-1) { Log("특수 아이템 패널: 스팀 userdata 폴더 못 찾음 - 게임 파일 키 unknown"); return; }
+    if (h1 == (HANDLE)(long long)-1) return;
     do {
         u16* nm1 = (u16*)(fd + 44);
         if (!(*(u32*)fd & 0x10) || WDots(nm1)) continue;
-        u16* b2 = WAddW(WAdd(WAddW(p2, root), "\\userdata\\"), nm1); b2 = WAdd(b2, "\\262060\\remote\\");
-        u16* star = b2; WAdd(star, "profile_*");
-        HANDLE h2 = FindFirstFileW(p2, fd2);
-        if (h2 == (HANDLE)(long long)-1) continue;
-        do {
-            u16* nm2 = (u16*)(fd2 + 44);
-            if (!(*(u32*)fd2 & 0x10)) continue;
-            u64 t = 0;   // 이 세이브 칸에서 가장 최근 저장 시각 (persist.game.json / persist.estate.json)
-            for (int f = 0; f < 2; f++) {
-                WAddW(p3, p2);
-                { u16* q = p3; while (*q) q++; while (q > p3 && q[-1] != '\\') q--; WAdd(WAddW(q, nm2), f ? "\\persist.estate.json" : "\\persist.game.json"); }
-                HANDLE h3 = FindFirstFileW(p3, fd3);
-                if (h3 == (HANDLE)(long long)-1) continue;
-                FindClose(h3);
-                u64 tt = ((u64)*(u32*)(fd3 + 24) << 32) | *(u32*)(fd3 + 20); if (tt > t) t = tt;
-            }
-            if (t > best) {
-                best = t; char* k = key; *k++ = 'u';
-                for (u16* q = nm1; *q && k < key + 28; q++) *k++ = (char)*q;
-                *k++ = '_';
-                for (u16* q = nm2; *q && k < key + 60; q++) *k++ = (*q > 32 && *q < 127) ? (char)*q : '_';
-                *k = 0;
-            }
-        } while (FindNextFileW(h2, fd2));
-        FindClose(h2);
+        u16* b2 = WAdd(WAddW(WAdd(WAddW(p2, root), "\\userdata\\"), nm1), "\\262060\\remote\\");
+        EstScanProfiles(p2, b2, "u", nm1, best, key);
     } while (FindNextFileW(h1, fd));
-    FindClose(h1); (void)e;
-    if (key[0]) { int i = 0; while (key[i]) { g_estKey[i] = key[i]; i++; } g_estKey[i] = 0; }
+    FindClose(h1);
+}
+static void EstKeyFind(void) {
+    static u16 roots[5][520]; int nr = 0;
+    static u16 tmp[700];
+    // 1) exe 경로의 \steamapps\ 앞
+    {
+        u16* r = roots[nr]; r[0] = 0;
+        GetModuleFileNameW(0, r, 500);
+        int n = 0; while (r[n]) n++;
+        int cut = -1;
+        for (int i = 0; i + 11 <= n; i++) {
+            const char* k = "\\steamapps\\"; int j = 0;
+            for (; j < 11; j++) { u16 c = r[i + j]; if (c >= 'A' && c <= 'Z') c += 32; if (c != (u16)k[j]) break; }
+            if (j == 11) { cut = i; break; }
+        }
+        if (cut >= 0) { r[cut] = 0; nr++; }
+    }
+    // 2) 레지스트리 (게임이 다른 스팀 라이브러리 폴더에 있을 때 userdata 는 스팀 본 폴더에만 있음)
+    {
+        static const u16 advapi[] = { 'a','d','v','a','p','i','3','2','.','d','l','l',0 };
+        void* adv = LoadLibraryW(advapi);
+        RegGetValueWFn rg = adv ? (RegGetValueWFn)GetProcAddress(adv, "RegGetValueW") : 0;
+        if (rg) {
+            static u16 k1[64], k2[64], v1[16], v2[16];
+            WAdd(k1, "Software\\Valve\\Steam"); WAdd(k2, "SOFTWARE\\WOW6432Node\\Valve\\Steam");
+            WAdd(v1, "SteamPath"); WAdd(v2, "InstallPath");
+            for (int t = 0; t < 2 && nr < 4; t++) {
+                DWORD cb = 1000; u16* r = roots[nr]; r[0] = 0;
+                long st = t == 0 ? rg((void*)(long long)0x80000001, k1, v1, 0x2, 0, r, &cb)     // HKCU, RRF_RT_REG_SZ
+                                 : rg((void*)(long long)0x80000002, k2, v2, 0x2, 0, r, &cb);    // HKLM
+                if (st == 0 && r[0]) {
+                    for (u16* q = r; *q; q++) if (*q == '/') *q = '\\';
+                    int n = 0; while (r[n]) n++; if (n && r[n - 1] == '\\') r[n - 1] = 0;
+                    int dup = 0; for (int i = 0; i < nr; i++) if (EstSameW(roots[i], r)) dup = 1;
+                    if (!dup) nr++;
+                }
+            }
+        }
+    }
+    // 3) 기본 경로
+    {
+        u16* r = roots[nr]; WAdd(r, "C:\\Program Files (x86)\\Steam");
+        int dup = 0; for (int i = 0; i < nr; i++) if (EstSameW(roots[i], r)) dup = 1;
+        if (!dup) nr++;
+    }
+    u64 best = 0; char key[64]; key[0] = 0;
+    for (int i = 0; i < nr; i++) EstScanSteamRoot(roots[i], &best, key);
+    // 4) GOG 판: %USERPROFILE%\Documents\Darkest\profile_N (OneDrive 로 옮긴 문서 폴더도)
+    {
+        static u16 up[400]; static u16 env[16];
+        WAdd(env, "USERPROFILE");
+        DWORD n = GetEnvironmentVariableW(env, up, 380);
+        if (n > 0 && n < 380) {
+            u16* e = WAdd(WAddW(tmp, up), "\\Documents\\Darkest\\");
+            EstScanProfiles(tmp, e, "gog", 0, &best, key);
+            e = WAdd(WAddW(tmp, up), "\\OneDrive\\Documents\\Darkest\\");
+            EstScanProfiles(tmp, e, "gog", 0, &best, key);
+        }
+    }
+    if (!key[0]) { Log("특수 아이템 패널: 세이브 폴더(스팀 userdata / GOG 문서\\Darkest) 못 찾음 - 게임 파일 키 unknown"); return; }
+    { int i = 0; while (key[i]) { g_estKey[i] = key[i]; i++; } g_estKey[i] = 0; }
     char m[120]; char* p = addStr(m, "특수 아이템 패널: 게임 파일 키 = "); p = addStr(p, g_estKey); *p = 0; Log(m);
 }
 // g_relicEst 안 이 키의 줄 찾기 -> u s p

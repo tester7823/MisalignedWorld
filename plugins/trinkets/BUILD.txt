@@ -4,3 +4,6 @@ x86_64-w64-mingw32-clang -O2 -ffreestanding -fno-builtin -fno-stack-protector -f
 ld.lld -flavor link /dll /entry:DllMainCRTStartup /nodefaultlib /machine:x64 /subsystem:windows /out:hb_trinkets.dll hb_trinkets.o libk32.a /opt:ref
 주소는 Darkest.exe 타임스탬프 0x6AE4C882 기준 (hb_trinkets.c 맨 위)
 데이터 생성: 클라우드 /home/claude/hbtk/build.py
+
+2026-12-23: kernel32.def 에 LoadLibraryW, GetEnvironmentVariableW 추가 (세이브 폴더 찾기: 레지스트리 SteamPath + GOG 문서\Darkest).
+이 환경(ubuntu clang-18)에서는: clang-18 -target x86_64-w64-mingw32 (같은 옵션), ld.lld -flavor link, llvm-dlltool 그대로.

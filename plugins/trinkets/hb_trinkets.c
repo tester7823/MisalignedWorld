@@ -40,6 +40,8 @@ IMP void* WINAPI GetProcAddress(void*, const char*);
 IMP HANDLE WINAPI FindFirstFileW(const u16*, void*);
 IMP BOOL  WINAPI FindNextFileW(HANDLE, void*);
 IMP BOOL  WINAPI FindClose(HANDLE);
+IMP void* WINAPI LoadLibraryW(const u16*);
+IMP DWORD WINAPI GetEnvironmentVariableW(const u16*, u16*, DWORD);
 
 #define EXE_STAMP        0x6AE4C882u
 #define RVA_HERO_VT      0xE8A288u

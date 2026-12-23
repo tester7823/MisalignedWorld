@@ -18,3 +18,5 @@ GetProcAddress
 FindFirstFileW
 FindNextFileW
 FindClose
+LoadLibraryW
+GetEnvironmentVariableW
