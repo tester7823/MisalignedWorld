@@ -221,7 +221,8 @@ static bool ModOn() {
     if (!b || e < b || (e - b) / 0xC0 > 1000 || (e > b && !Readable(b, e - b))) return false;
     for (BYTE* p = b; p < e; p += 0xC0) {
         const char* n = (const char*)p;
-        if (!_strnicmp(n, "HazyBorder", 0x80) || !strncmp(n, "The Hazy Border", 15)) return true;
+        // 2026-12-25 22:45 제작자판 이름도 배포판과 같은 "The Misaligned World" 로 바꿈 -> 두 이름 다 받음 (옛 영지 기록엔 옛 이름이 남아 있음). 배포판 문자열 패치 이제 필요 없음.
+        if (!_strnicmp(n, "HazyBorder", 0x80) || !strncmp(n, "The Hazy Border", 15) || !strncmp(n, "The Misaligned World", 20)) return true;
     }
     return false;
 }
