@@ -8,6 +8,8 @@
 //    가짜 이벤트를 돌려주고, 게임이 그 이벤트를 start/stop/release 하면 ogg 를 반복 재생/서서히 정지한다.
 //  - 볼륨 = 설정 볼륨 × 게임 '음악' 볼륨(vca:/music). 시작 0.6초 서서히 커짐, 멈출 때 2초 서서히 작아짐.
 //  - 가짜 GUID 가 아닌 소리는 모두 원래 함수로 그대로 넘김 (hazy_border.dll 의 효과음 교체와 함께 동작).
+//  - 2026-12-23: music.txt 5번째 칸 'vo: 초,초,..' = 선조 음성(로딩 화면 내레이션). 한 번만 재생, 게임 '음성' 볼륨(vca:/vo),
+//    적힌 시각마다 FMOD 타임라인 표식 'Next' 콜백을 보내 게임 자막(str_vo_<경로>_<번호>)을 다음 줄로, 끝나면 'Stop'.
 
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef unsigned long long u64;
 typedef int BOOL; typedef unsigned long DWORD; typedef void* HANDLE; typedef unsigned long long SIZE_T;
@@ -59,19 +61,20 @@ typedef int (*F_chSetPaused)(void*, int);
 typedef int (*F_chStop)(void*);
 typedef int (*F_chIsPlaying)(void*, u8*);
 typedef int (*F_cb)(u32, void*, void*);
+typedef int (*F_chGetPos)(void*, u32*, u32);
 
 static F_getCore p_getCore; static F_getVCA p_getVCA; static F_vcaGetVol p_vcaGetVol;
 static F_createSound p_createSound; static F_playSound p_playSound; static F_chSetVol p_chSetVol;
-static F_chSetPaused p_chSetPaused; static F_chStop p_chStop; static F_chIsPlaying p_chIsPlaying;
+static F_chSetPaused p_chSetPaused; static F_chStop p_chStop; static F_chIsPlaying p_chIsPlaying; static F_chGetPos p_chGetPos;
 
 static u8* g_base; static int g_tried, g_ready;
 static u16 g_log[520], g_dir[520];
-static void* g_core; static void* g_vca; static int g_vcaTried;
+static void* g_core; static void* g_vca; static int g_vcaTried; static void* g_vcaVo;
 
-#define MAXD 8
+#define MAXD 16
 #define MAXI 16
-typedef struct { GUID_ id; u16 path[520]; char path8[1600]; float vol; void* sound; char name[64]; } Desc;
-typedef struct { int used; int d; void* ch; int state; float fade; int stopping; int released; F_cb cb; u32 mask; void* user; } Inst;
+typedef struct { GUID_ id; u16 path[520]; char path8[1600]; float vol; void* sound; char name[64]; int vo; int nmk; float mk[24]; } Desc;   // vo=1: 선조 음성(한 번 재생, vca:/vo, 자막 신호)
+typedef struct { int used; int d; void* ch; int state; float fade; int stopping; int released; F_cb cb; u32 mask; void* user; int mkNext; } Inst;
 enum { PB_PLAYING = 0, PB_STOPPED = 2, PB_STARTING = 3, PB_STOPPING = 4 };
 static Desc g_desc[MAXD]; static int g_nd;
 static Inst g_inst[MAXI];
@@ -144,8 +147,8 @@ static void LoadConfig(void) {
         char* e = s; while (*e && *e != '\n') e++; char c = *e; *e = 0;
         char line[600]; int L = 0; while (s[L] && L < 599) { line[L] = s[L]; L++; } line[L] = 0; trim(line);
         if (line[0] && line[0] != '#') {
-            char* parts[4] = { line, 0, 0, 0 }; int np = 1;
-            for (char* q = line; *q && np < 4; q++) if (*q == '|') { *q = 0; parts[np++] = q + 1; }
+            char* parts[5] = { line, 0, 0, 0, 0 }; int np = 1;
+            for (char* q = line; *q && np < 5; q++) if (*q == '|') { *q = 0; parts[np++] = q + 1; }
             for (int i = 0; i < np; i++) trim(parts[i]);
             Desc* d = &g_desc[g_nd]; memset(d, 0, sizeof *d);
             if (np >= 2 && ParseGuid(parts[0], &d->id)) {
@@ -155,6 +158,16 @@ static void LoadConfig(void) {
                 d->path[m] = 0;
                 d->vol = np >= 3 ? ParseF(parts[2]) : 0.8f;
                 int k = 0; if (np >= 4) for (; parts[3][k] && k < 63; k++) d->name[k] = parts[3][k]; d->name[k] = 0;
+                // 5번째 칸 'vo: 5.46, 8.46, ...' = 선조 음성. 숫자 = 다음 자막으로 넘길 시각(초) -> 게임 자막 'Next' 신호
+                if (np >= 5 && parts[4][0] == 'v' && parts[4][1] == 'o') {
+                    d->vo = 1; char* q = parts[4] + 2;
+                    while (*q && d->nmk < 24) {
+                        while (*q && !(*q >= '0' && *q <= '9')) q++;
+                        if (!*q) break;
+                        char num[32]; int t = 0; while (((*q >= '0' && *q <= '9') || *q == '.') && t < 31) num[t++] = *q++; num[t] = 0;
+                        d->mk[d->nmk++] = ParseF(num);
+                    }
+                }
                 if (GetFileAttributesW(d->path) == 0xFFFFFFFF) Log2("  음악 파일 없음: ", parts[1]);
                 else { ToUtf8(d->path, d->path8, sizeof d->path8); Log2("  등록: ", d->path8); g_nd++; }
             }
@@ -183,14 +196,26 @@ static void EnsureCore(void) {
     if (g_core) return;
     void* sys = *(void**)(g_base + RVA_STUDIO_SYS);
     if (sys && p_getCore && p_getCore(sys, &g_core) != 0) g_core = 0;
-    if (!g_vcaTried && sys && p_getVCA) { g_vcaTried = 1; if (p_getVCA(sys, "vca:/music", &g_vca) != 0) { g_vca = 0; Log("vca:/music 못 찾음 - 게임 음악 볼륨 미적용"); } }
+    if (!g_vcaTried && sys && p_getVCA) { g_vcaTried = 1; if (p_getVCA(sys, "vca:/music", &g_vca) != 0) { g_vca = 0; Log("vca:/music 못 찾음 - 게임 음악 볼륨 미적용"); }
+        if (p_getVCA(sys, "vca:/vo", &g_vcaVo) != 0) { g_vcaVo = 0; Log("vca:/vo 못 찾음 - 음성 볼륨 미적용"); } }
 }
 static float MusicVol(void) {
     float v = 1, fv = 1;
     if (g_vca && p_vcaGetVol && p_vcaGetVol(g_vca, &v, &fv) == 0) return v < 0 ? 0 : v > 1 ? 1 : v;
     return 1;
 }
-static void ApplyVol(Inst* in) { if (in->ch) p_chSetVol(in->ch, g_desc[in->d].vol * MusicVol() * in->fade); }
+static float VoVol(void) {
+    float v = 1, fv = 1;
+    if (g_vcaVo && p_vcaGetVol && p_vcaGetVol(g_vcaVo, &v, &fv) == 0) return v < 0 ? 0 : v > 1 ? 1 : v;
+    return 1;
+}
+static void ApplyVol(Inst* in) { if (in->ch) p_chSetVol(in->ch, g_desc[in->d].vol * (g_desc[in->d].vo ? VoVol() : MusicVol()) * in->fade); }
+// 게임 자막은 FMOD 타임라인 표식 콜백(0x800)의 이름 'Next'(다음 줄)·'Stop'(숨김)으로 넘어감 (exe+0x402E80)
+static void FireMarker(Inst* in, const char* name, int ms) {
+    if (!in->cb || !(in->mask & 0x800)) return;
+    struct { const char* name; int position; } p = { name, ms };
+    in->cb(0x800, in, &p);
+}
 
 // ---------------- 가로채는 함수들 ----------------
 static int H_getEventByID(void* sys, const GUID_* id, void** out) {
@@ -230,13 +255,14 @@ static int H_start(void* p) {
     if (!g_core) { Log("FMOD 코어를 못 찾음"); return 0; }
     for (int i = 0; i < MAXI; i++) if (&g_inst[i] != in && g_inst[i].used && g_inst[i].d == in->d && g_inst[i].ch) { p_chStop(g_inst[i].ch); g_inst[i].ch = 0; g_inst[i].state = PB_STOPPED; }  // 스트림은 한 번에 하나
     if (!x->sound) {
-        int r = p_createSound(g_core, x->path8, 0x2 | 0x8 | 0x80 /*LOOP_NORMAL|2D|CREATESTREAM*/, 0, &x->sound);
+        int r = p_createSound(g_core, x->path8, (x->vo ? 0x1 : 0x2) | 0x8 | 0x80 /*LOOP_OFF 또는 LOOP_NORMAL|2D|CREATESTREAM*/, 0, &x->sound);
         if (r != 0) { LogNum("음악 열기 실패, FMOD 오류 ", r); Log2("  경로: ", x->path8); x->sound = 0; return 0; }
     }
     if (in->ch) { p_chStop(in->ch); in->ch = 0; }
     int r = p_playSound(g_core, x->sound, 0, 1, &in->ch);
     if (r != 0) { LogNum("음악 재생 실패, FMOD 오류 ", r); in->ch = 0; return 0; }
-    in->fade = 0; in->stopping = 0; in->state = PB_PLAYING;
+    in->fade = x->vo ? 1.0f : 0; in->stopping = 0; in->state = PB_PLAYING; in->mkNext = 0;
+    if (x->vo) LogNum("  음성 자막 신호 받는지(콜백 mask 에 0x800): ", (in->cb && (in->mask & 0x800)) ? 1 : 0);
     ApplyVol(in); p_chSetPaused(in->ch, 0);
     Log2("재생 시작: ", x->name[0] ? x->name : "음악");
     return 0;
@@ -282,6 +308,8 @@ static void Init(void) {
     p_chSetPaused = (F_chSetPaused)GetProcAddress(co, "?setPaused@ChannelControl@FMOD@@QEAA?AW4FMOD_RESULT@@_N@Z");
     p_chStop = (F_chStop)GetProcAddress(co, "?stop@ChannelControl@FMOD@@QEAA?AW4FMOD_RESULT@@XZ");
     p_chIsPlaying = (F_chIsPlaying)GetProcAddress(co, "?isPlaying@ChannelControl@FMOD@@QEAA?AW4FMOD_RESULT@@PEA_N@Z");
+    p_chGetPos = (F_chGetPos)GetProcAddress(co, "?getPosition@Channel@FMOD@@QEAA?AW4FMOD_RESULT@@PEAII@Z");
+    if (!p_chGetPos) Log("Channel::getPosition 못 찾음 - 음성 자막 넘김 꺼짐");
     if (!p_getCore || !p_createSound || !p_playSound || !p_chSetVol || !p_chSetPaused || !p_chStop || !p_chIsPlaying) { Log("FMOD 함수를 못 찾음"); return; }
     LoadConfig();
     if (!g_nd) return;
@@ -315,9 +343,14 @@ __declspec(dllexport) void DDPLUG_OnFrame(void* window) {
     for (int i = 0; i < MAXI; i++) {
         Inst* in = &g_inst[i]; if (!in->used) continue;
         if (in->ch) {
-            if (in->stopping) { in->fade -= dt / 2.0f; if (in->fade <= 0) { in->fade = 0; p_chStop(in->ch); in->ch = 0; in->state = PB_STOPPED; in->stopping = 0; } }
+            if (g_desc[in->d].vo && !in->stopping && p_chGetPos) {
+                u32 ms = 0; Desc* x = &g_desc[in->d];
+                if (p_chGetPos(in->ch, &ms, 1 /*FMOD_TIMEUNIT_MS*/) == 0)
+                    while (in->mkNext < x->nmk && (float)ms >= x->mk[in->mkNext] * 1000.0f) { FireMarker(in, "Next", (int)ms); in->mkNext++; }
+            }
+            if (in->stopping) { in->fade -= dt / (g_desc[in->d].vo ? 0.3f : 2.0f); if (in->fade <= 0) { in->fade = 0; p_chStop(in->ch); in->ch = 0; in->state = PB_STOPPED; in->stopping = 0; } }
             else if (in->fade < 1) { in->fade += dt / 0.6f; if (in->fade > 1) in->fade = 1; }
-            if (in->ch) { u8 pl = 0; if (p_chIsPlaying(in->ch, &pl) != 0 || !pl) { in->ch = 0; in->state = PB_STOPPED; } else ApplyVol(in); }
+            if (in->ch) { u8 pl = 0; if (p_chIsPlaying(in->ch, &pl) != 0 || !pl) { in->ch = 0; in->state = PB_STOPPED; if (g_desc[in->d].vo) { FireMarker(in, "Stop", 0); Log("음성 끝"); } } else ApplyVol(in); }
         }
         if (in->released && in->state == PB_STOPPED) {
             F_cb cb = in->cb; u32 mask = in->mask;
