@@ -4,7 +4,7 @@ A Darkest Dungeon (1) mod that adds a second map beyond the fog: **The Misaligne
 monsters, bosses, trinkets and a wandering smith.
 
 - **Download:** the mod zip is on the **[Releases](https://github.com/tester7823/MisalignedWorld/releases)** page.
-- **This repository:** the source code of every plugin DLL the mod uses (`plugins/`) and the install scripts (`install/`),
+- **This repository:** the source code of every plugin DLL the mod uses (`plugins/`) and the install batch files (`install/`),
   so anyone can check what the DLL files do.
 
 [한국어 설명은 아래에 있습니다 ↓](#어긋난-세계-한국어)
@@ -23,7 +23,7 @@ monsters, bosses, trinkets and a wandering smith.
 
 - 64-bit Steam version of the game only.
 - Run `install.bat` again after a game update or "Verify integrity of game files".
-- Some antivirus programs may flag the DLL files because they hook into the game. The source of every DLL is in this repository.
+- Some antivirus programs may flag the DLL files — see [About antivirus warnings](#about-antivirus-warnings).
 
 ### Update
 Replace the `HazyBorder` folder with the new one (overwrite, or delete it and copy the new one).
@@ -61,14 +61,28 @@ DarkestDungeon\MisalignedWorld_save\
 
 Problems: please open an [issue](https://github.com/tester7823/MisalignedWorld/issues) and attach
 `DarkestDungeon\_windows\win64\hazy_border.log` and `hb_trinkets.log`.
-`mods\HazyBorder\diagnose\HazyBorder_Diagnose.bat` also makes a diagnosis file you can attach.
+
+## About antivirus warnings
+The mod needs features the game cannot do with data files alone, so it ships small plugin DLLs.
+Some antivirus programs may warn about them. They are not malware — this is exactly what each part does:
+
+| File | What it does | Why an antivirus might warn |
+|---|---|---|
+| `install\SDL2.dll` | Plugin loader. `install.bat` copies it to `<game>\_windows\win64` and keeps the game's own `SDL2.dll` as `SDL2_orig.dll`. It forwards every call to the original and loads `mods\*\dd_plugins\*.dll`. | Replacing a DLL is a common modding method, but it looks like "DLL hijacking". |
+| `dd_plugins\*.dll` | The mod's features. They patch the game's code in memory while it runs (new skills, effects, UI). | Changing another program's code in memory is also what cheats/malware do. |
+| `install\install.bat`, `uninstall.bat` | Plain Windows batch files (no PowerShell). They only copy/rename `SDL2.dll` inside `<game>\_windows\win64`. Open them in Notepad to check. | Scripts downloaded from the internet get a Windows warning. |
+
+- The DLLs do **not** use the internet and do **not** start other programs. Their only imports are `KERNEL32` (plus the C runtime / OpenGL / SDL for `hazy_border.dll` and the loader).
+- Files the mod writes: logs in `<game>\_windows\win64` and the save folder `<game>\MisalignedWorld_save`. Outside the game folder it only **reads** the game's own save folder (Steam `userdata` or `Documents\Darkest`) to tell estates apart.
+- The SHA-256 of every DLL is listed on each release page, so you can check your files are the released ones. You can also upload the zip to [VirusTotal](https://www.virustotal.com) yourself.
+- If your antivirus removes a DLL, restore it and add the `DarkestDungeon` folder as an exception, or build the DLLs yourself from `plugins/`.
 
 ## How the plugins are loaded
-The game cannot load code from the `mods` folder by itself. `install/install.ps1` keeps the game's
+The game cannot load code from the `mods` folder by itself. `install/install.bat` keeps the game's
 `SDL2.dll` as `SDL2_orig.dll` and puts a small proxy loader `SDL2.dll` in its place.
 The loader forwards all SDL calls to the original and loads every `mods\*\dd_plugins\*.dll`.
 It is the same loader used by **DD Preset Tools**: https://github.com/tester7823/DD-Preset-Tools
-`install/uninstall.ps1` restores the original `SDL2.dll`.
+`install/uninstall.bat` restores the original `SDL2.dll`.
 
 ## Plugins
 The DLL file names inside the mod keep their original internal names (changing them would break existing saves and settings).
@@ -108,7 +122,7 @@ Most code comments are in Korean.
 다키스트 던전 1편 모드입니다. 안개 너머의 두 번째 지도 **어긋난 세계**와 새 던전·적·보스·장신구·떠돌이 대장장이를 추가합니다.
 
 - **내려받기:** 모드 zip 은 **[Releases](https://github.com/tester7823/MisalignedWorld/releases)** 페이지에 있습니다.
-- **이 저장소:** 모드가 쓰는 플러그인 DLL 의 소스(`plugins/`)와 설치 스크립트(`install/`)입니다. DLL 이 무엇을 하는지 누구나 확인할 수 있습니다.
+- **이 저장소:** 모드가 쓰는 플러그인 DLL 의 소스(`plugins/`)와 설치 배치 파일(`install/`)입니다. DLL 이 무엇을 하는지 누구나 확인할 수 있습니다.
 
 ## 설치 방법
 
@@ -122,7 +136,7 @@ Most code comments are in Korean.
 
 - 스팀 64비트판 전용입니다.
 - 게임 업데이트나 '게임 파일 무결성 검사' 뒤에는 `install.bat` 을 다시 실행해 주세요.
-- 게임 코드에 연결되는 방식이라 일부 백신이 DLL 을 오탐할 수 있습니다. 모든 DLL 의 소스는 이 저장소에 있습니다.
+- 일부 백신이 DLL 을 오탐할 수 있습니다. 아래 '백신 경고에 대해'를 보세요.
 
 ### 업데이트
 새 `HazyBorder` 폴더로 바꾸면 됩니다 (덮어쓰기, 또는 지우고 다시 넣기 모두 괜찮음).
@@ -158,7 +172,16 @@ DarkestDungeon\MisalignedWorld_save\
 
 문제가 생기면 [이슈](https://github.com/tester7823/MisalignedWorld/issues)에
 `DarkestDungeon\_windows\win64\hazy_border.log` 와 `hb_trinkets.log` 를 첨부해 주세요.
-`mods\HazyBorder\diagnose\HazyBorder_Diagnose.bat` 을 실행하면 첨부용 진단 파일도 만들어집니다.
+
+## 백신 경고에 대해
+데이터 파일만으로 안 되는 기능 때문에 작은 플러그인 DLL 을 씁니다. 일부 백신이 경고할 수 있지만 악성 코드가 아닙니다.
+
+- `install\SDL2.dll` — 플러그인 로더. `install.bat` 이 `<게임>\_windows\win64` 에 넣고, 게임 원래 `SDL2.dll` 은 `SDL2_orig.dll` 로 보관합니다. 모든 호출을 원본에 넘기고 `mods\*\dd_plugins\*.dll` 을 불러옵니다. (흔한 모드 방식이지만 백신이 'DLL 하이재킹'처럼 볼 수 있음)
+- `dd_plugins\*.dll` — 모드 기능. 게임이 실행되는 동안 메모리 안의 게임 코드를 고쳐 새 기술·효과·화면을 넣습니다. (치트·악성 코드와 같은 방식이라 의심받을 수 있음)
+- `install\install.bat`, `uninstall.bat` — PowerShell 을 쓰지 않는 일반 배치 파일. `<게임>\_windows\win64` 의 `SDL2.dll` 을 복사·이름 바꾸기만 합니다. 메모장으로 열어 확인할 수 있습니다.
+- DLL 은 인터넷을 쓰지 않고 다른 프로그램을 실행하지 않습니다. 쓰는 파일은 `<게임>\_windows\win64` 의 로그와 `<게임>\MisalignedWorld_save` 뿐이고, 게임 폴더 밖에서는 영지를 구별하려고 게임 세이브 폴더(스팀 `userdata` 또는 `문서\Darkest`)를 읽기만 합니다.
+- 릴리스 페이지마다 DLL 별 SHA-256 이 있어 받은 파일이 배포본과 같은지 확인할 수 있고, zip 을 [VirusTotal](https://www.virustotal.com)에 직접 올려 볼 수도 있습니다.
+- 백신이 DLL 을 지웠다면 복원하고 `DarkestDungeon` 폴더를 예외로 추가하거나, `plugins/` 소스로 직접 빌드하세요.
 
 ## 플러그인
 - 로더: 게임의 `SDL2.dll` 을 `SDL2_orig.dll` 로 보관하고 대리 로더를 넣어 `mods\*\dd_plugins\*.dll` 을 불러옵니다 (DD Preset Tools 와 같은 로더).
