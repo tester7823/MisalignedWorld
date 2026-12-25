@@ -106,7 +106,7 @@ The DLL file names inside the mod keep their original internal names (changing t
 Build notes are in each folder (`BUILD*.txt`, `build_hb.sh`). The C plugins are built with llvm-mingw
 (x86_64-w64-mingw32), freestanding, linked against an import library made from `kernel32.def`.
 Memory addresses are for the 64-bit Steam build of Darkest.exe.
-The released `hazy_border.dll` is the same build as the development one, with only the mod-title string it looks for changed to `The Misaligned ` (see `ModOn()` in `plugins/core/hazy.cpp`).
+The released `hazy_border.dll` is the same build as the development one (since v0.2.2 no binary patch; `ModOn()` in `plugins/core/hazy.cpp` accepts the mod title `The Misaligned World`).
 Most code comments are in Korean.
 
 ## Credits
