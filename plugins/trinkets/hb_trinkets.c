@@ -94,6 +94,8 @@ static char* addHex(char* p, u64 v) {
     for (; k >= 0; k -= 4) *p++ = "0123456789ABCDEF"[(v >> k) & 0xF];
     return p;
 }
+static int g_wao; static void* g_waoHero; static int g_waoRound = -12345;
+static void Log2i(const char* a, long long v) { char m[300]; char* p = addStr(m, a); *p++ = ' '; p = addNum(p, v); *p = 0; Log(m); }
 static void Log2(const char* a, const char* b) { char m[300]; char* p = addStr(m, a); int n = 0; while (b && b[n] && n < 200) *p++ = b[n++]; *p = 0; Log(m); }
 
 static int Readable(const void* p, SIZE_T n) {
@@ -174,7 +176,7 @@ static void ApplyH(void* eff, void* perf, void* targ, int hit) {
     ((ResFreeFn)(g_base + RVA_RES_FREE))(res + 8);
 }
 
-static void* g_turnHero; static void TurnStart(void* h); static void TurnEnd(void);
+static void* g_turnHero; static void* g_spyHero; static void TurnStart(void* h); static void TurnEnd(void);
 // 다음 프레임에 처리할 일
 static void* q_flare[4]; static int q_flareN;
 static struct { void* perf; void* targ; } q_cap[4]; static int q_capN;
@@ -231,7 +233,8 @@ static u32 RankMask(void* a);
 typedef float (*MaxHpFn2)(void* p, int n, char b);
 #define RVA_MAXHP2 0x4C3F20u
 static int EstateGold(void);
-static void* E_tbon[5]; static int g_tbonLog; static void* E_restless; static void* E_restAct; static void* g_restH[8]; static int g_restN; static int g_rsLog; static u32 g_rng = 0x1234567u; static void* E_bwRes; static void* E_bwMain; static int g_bwrLog;
+static void* E_tbon[5]; static int g_tbonLog; static void* E_restless; static void* E_restAct; static void* E_spyShuf; static int g_spyShLog; static u32 Bsf32(u32 v); static void* g_restH[8]; static int g_restN; static int g_rsLog; static u32 g_rng = 0x1234567u; static void* E_bwRes; static void* E_bwMain; static int g_bwrLog;
+static void* g_ktSense; static int g_ktLog; static int g_ktKing; static void KtSignal(void* hero, const char* why); static void KtRestore(const char* why); static int KtIsDodge(void* e); static void* E_ktStress;
 static void ApplyH(void* eff, void* perf, void* targ, int hit);
 static int IsSummon(void* h); static void QueueFall(void* h); static int g_killLog;
 static void* EffHook(void* res, void* prng, void* perf, void* targ, void* eff, float roll, char b1, float mul, int src, u32 u, char b2, char b3) {
@@ -246,6 +249,7 @@ static void* EffHook(void* res, void* prng, void* perf, void* targ, void* eff, f
         if (g_killLog < 20) { g_killLog++; Log("소집령: 소환 성전사가 즉사 효과를 받음 -> 원작 사망 대신 퇴장"); }
         return ZeroRes(res);
     }
+    if (g_ktKing && eff) { if (!E_ktStress) E_ktStress = FE("HB King Trick Stress"); if (eff == E_ktStress) KtRestore("왕이 잔재주를 씀"); }
     if (!g_in && eff && perf && IsHero(perf)) {
         // 03:20 감자자루: 장신구 버프가 공격 추가효과로 "HBTK Treasury Bonus 1~5" 를 모두 부름 -> 영지 골드 10만당 1(최대 5)에 맞는 하나만 통과
         if (!E_tbon[4]) for (int k = 0; k < 5; k++) { char n2[40]; char* p2 = addStr(n2, "HBTK Treasury Bonus "); p2 = addNum(p2, k + 1); *p2 = 0; E_tbon[k] = FE(n2); }
@@ -254,6 +258,7 @@ static void* EffHook(void* res, void* prng, void* perf, void* targ, void* eff, f
         // 12-19 18:20 갈팡질팡: 기벽 행동(10%, 대사) 효과 "HB Quirk Restless Act" 를 여기서 받아 그 영웅을 '이동 예약'으로 표시만 하고 막음.
         //   실제 이동은 버프 HBQ_RESTLESS 의 차례 끝 효과 "HB Quirk Restless Shuffle"(1000%) - 예약된 영웅만 통과, 나머지는 조용히 막음.
         //   (기벽 행동으로 거는 자리 이동 효과는 게임에서 이동이 안 됐음 - 17:45 판 사용자 확인)
+        if (g_ktKing && KtIsDodge(eff)) KtSignal(perf, "효과 적용");
         if (!E_restless) { E_restless = FE("HB Quirk Restless Shuffle"); E_restAct = FE("HB Quirk Restless Act"); }
         if (E_restAct && eff == E_restAct) {
             int i; for (i = 0; i < g_restN; i++) if (g_restH[i] == perf) break;
@@ -267,6 +272,24 @@ static void* EffHook(void* res, void* prng, void* perf, void* targ, void* eff, f
             g_restH[i] = g_restH[--g_restN];
             if (g_rsLog < 30) { g_rsLog++; Log("갈팡질팡: 차례 끝 -> 무작위 자리 이동"); }
             return g_next(res, prng, perf, targ, eff, roll, b1, mul, src, u, b2, b3);
+        }
+        // 2026-12-24 17:15 이중 첩자의 가면 자리 섞기: 원작 .shuffletarget 은 같은 자리를 뽑으면 안 움직임 (사용자: 반드시 자리 바꾸게)
+        //   원작 효과를 먼저 돌린 뒤 이동 예약(영웅+0x108C)이 없거나 지금 자리(+0x1088)와 같으면 다른 아군 자리 중 하나로 예약을 바꿔 넣음
+        if (!E_spyShuf) E_spyShuf = FE("HBTK Spy Shuffle");
+        if (E_spyShuf && eff == E_spyShuf) {
+            void* r = g_next(res, prng, perf, targ, eff, roll, b1, mul, src, u, b2, b3);
+            u32 cur = *(u32*)((u8*)perf + 0x1088) & 0xF; u32* pend = (u32*)((u8*)perf + 0x108C); u32 before = *pend;
+            int n = 0; void** e; void** b = Heroes(&e);
+            if (b) for (void** q = b; q < e; q++) if (IsHero(*q)) n++;
+            if (n > 4) n = 4;
+            if (cur && n > 1 && (!(*pend & 0xF) || (*pend & 0xF) == cur)) {
+                u32 ci = Bsf32(cur), k;
+                g_rng = g_rng * 1103515245u + 12345u + (u32)g_frameNo;
+                k = (g_rng >> 16) % (u32)(n - 1); if (k >= ci) k++;
+                *pend = 1u << k;
+            }
+            if (g_spyShLog < 40) { g_spyShLog++; char m[120]; char* t = addStr(m, "이중 첩자의 가면: 자리 섞기 지금 "); t = addNum(t, cur); t = addStr(t, ", 원작 예약 "); t = addNum(t, before); t = addStr(t, " -> "); t = addNum(t, *pend); t = addStr(t, ", 아군 "); t = addNum(t, n); *t = 0; Log(m); }
+            return r;
         }
         // 12-19 15:30 피의 대가 상처: 약화 판정에서 저항되면 '약화 저항' 표시용 효과(확률 0% 약화)를 이어서 건다
         if (!E_bwRes) { E_bwRes = FE("HBTK Blood Wound Resist Show"); E_bwMain = FE("HBTK Blood Wound"); }
@@ -322,7 +345,7 @@ static void* EffHook(void* res, void* prng, void* perf, void* targ, void* eff, f
                 }
             }
             if (eff && (eff == E_tStart || eff == E_tEnd)) {
-                if (eff == E_tStart) TurnStart(perf); else if (perf == g_turnHero) TurnEnd();
+                if (eff == E_tStart) TurnStart(perf); else { if (perf == g_spyHero) g_spyHero = 0; if (perf == g_turnHero) TurnEnd(); }
                 if (res) { *(u32*)res = 0; *(u64*)((u8*)res + 8) = 0; *(u64*)((u8*)res + 16) = 0; *(u64*)((u8*)res + 24) = 0; }
                 return res;
             }
@@ -521,9 +544,11 @@ static int MonIsCorpse(u8* m) {
     if (cls && Readable(cls, 0x50)) { const char* cn = (const char*)cls + 8; for (int i = 0; i < 58 && cn[i]; i++) if (StrEqN(cn + i, "corpse", 6)) return 1; }
     return 0;
 }
+static void GloveKill(void* self, void* h);
 static void WritKillCheck(void* self, float hpBefore) {
     if (!self || hpBefore <= 0.0f || *(float*)((u8*)self + OFF_HP) > 0.0f) return;
     void* h = g_turnHero;
+    GloveKill(self, h);
     if (!h || !IsHero(h) || IsSummon(h) || !(Bits(h) & B_WRIT)) return;
     if (MonIsCorpse((u8*)self)) { WLog("시체 처치는 소환 안 함", -999); return; }
     if (q_sum < 3) q_sum++;
@@ -562,7 +587,18 @@ static void SummonKnight(void) {
     u8* h = (u8*)VirtualAlloc(0, 0x2000, 0x3000, 0x04);   // 0 으로 채워짐 (원작도 0x15A8 을 0 으로 채우고 부름)
     if (!h) return;
     WLog("영웅 만들기 시작, 직업 id", cid);
+    {   // 2026-12-23 17:55 행동자 번호 겹침 방지 (17:15 판의 '번호를 0x7FFE0000 으로 바꾸기'는 기술 잠김·후퇴 때 튕김 의심 -> 되돌림)
+        //  몬스터 번호 = 만들 때의 명부 다음 번호(+0x58) + 원정 몬스터 카운터(전투 raid+0x4898 +0x2D4, exe 0x5AD463~0x5AD488).
+        //  원작 영웅 생성은 번호 = 명부 다음 번호, 그 뒤 +1 -> 이미 나온 적 번호와 겹칠 수 있음(대기열 효과가 소환 성전사에게 감).
+        //  만들기 전에 다음 번호를 (카운터 + 16) 만큼 앞당겨, 소환 번호가 지금까지 나온 모든 적 번호보다 크게 함.
+        int* pn = (int*)(roster + 0x58); int cnt = 0;
+        if (Readable(r + 0x4898 + 0x2D4, 4)) cnt = *(int*)(r + 0x4898 + 0x2D4);
+        if (cnt < 0 || cnt > 100000) cnt = 0;
+        WLog("명부 다음 번호(전)", *pn); WLog("원정 몬스터 카운터", cnt);
+        *pn += cnt + 16;
+    }
     ((GenHeroFn)(g_base + RVA_GENHERO))(roster, h, cid, 1, 0);
+    WLog("소환 성전사 행동자 번호", *(int*)(h + 0x137C));
     if (*(u64*)h != (u64)(g_base + RVA_HERO_VT) || !*(void**)(h + 0x1320)) { WLog("영웅 만들기 실패 (메모리 버림)", -999); return; }
     // 이름은 원작이 만든 무작위 이름 그대로 (2026-12-21 사용자 요청)
     // 그림이 왕국 성기사 몬스터(왼쪽을 봄)라서 얼굴 방향 -1 (원작 몬스터 쪽 영웅과 같은 값) -> 오른쪽을 보게
@@ -644,8 +680,17 @@ static void RemoveSummons(const char* why, int inBattle) {
     g_sumN = 0;
     WLog(why, removed);
 }
+static int g_noBattleN;
 static void WritFrame(int battle) {
-    if (!battle) { q_sum = 0; g_killN = 0; g_fallN = 0; RemoveSummons("전투 끝 -> 소환 성전사 원정대에서 뺌", 0); return; }
+    // 2026-12-23 13:30: 역병의사 유독 기체 폭발(적 밀어내기) 중 몬스터 목록이 잠깐 비어 '전투 끝'으로 오판 -> 소환 성기사가 전투 중에 빠져 사라지고 턴 멈춤.
+    //   원정+0x4B20(전투 상태, 0 = 전투 아님 / 저장 'inbattle')이 0 이 아니면 아직 전투, 상태값이 0 이면 예전처럼 바로 뺌(저장 전에 빼려고).
+    if (!battle) {
+        u8* rr = *(u8**)(g_base + RVA_RAID);
+        int st = (rr && Readable(rr + 0x4B20, 4)) ? *(int*)(rr + 0x4B20) : 0;
+        g_noBattleN++;
+        if (st != 0 && g_noBattleN < 600) { if (g_sumN && (g_noBattleN == 1 || g_noBattleN == 599)) WLog("몬스터 목록이 비었지만 아직 전투로 봄 (상태값)", st); return; }   // 상태값이 안 풀려도 10초 뒤엔 뺌(명부 저장 방지)
+    } else g_noBattleN = 0;
+    if (!battle) { q_sum = 0; g_killN = 0; g_fallN = 0; g_waoRound = -12345; g_waoHero = 0; RemoveSummons("전투 끝 -> 소환 성전사 원정대에서 뺌", 0); return; }
     for (int i = 0; i < g_fallN; i++) if (g_frameNo >= g_fallAt[i]) {
         void* h = g_fall[i]; g_fall[i] = g_fall[g_fallN - 1]; g_fallAt[i] = g_fallAt[g_fallN - 1]; g_fallN--; i--;
         if (IsSummon(h)) RemoveOne(h, "소환 성전사 쓰러짐 -> 전장에서 사라짐 (명부·묘지에 안 남음)");
@@ -785,7 +830,6 @@ static void* WritActOut(void) {   // 2026-12-21 소환 성전사: 기벽 hb_writ
     if (++g_writAOMiss == 1) Log("소집령: 기벽 hb_writ_knight 를 기벽 목록에서 못 찾음");
     return 0;
 }
-static int g_wao;
 static void ActOutEach(void* hero, u8* fn) {
     if (hero && fn && IsSummon(hero) && InBattle()) {
         void* d = WritActOut(); void** impl = *(void***)(fn + 0x38);
@@ -794,9 +838,10 @@ static void ActOutEach(void* hero, u8* fn) {
             ((CallFn2)((*(void***)impl)[2]))(impl, d);
             // 2026-12-21 15:10 '간혹 수동으로 바뀜' 원인: 원작은 직전 행동과 같은 종류의 행동을 연달아 안 함(exe+0x4A5640, 원정+0x4FBC = 직전 행동 종류,
             //   막히면 0 으로 되돌림) -> 자동 기술이 한 턴 걸러 한 번만 나왔음. 소환 성기사 차례에는 직전 종류를 지워 매 턴 자동 기술.
-            u8* rd = *(u8**)(g_base + RVA_RAID);
-            if (rd && Readable(rd + 0x4FBC, 4)) *(u32*)(rd + 0x4FBC) = 0;
-            if (g_wao < 20) { g_wao++; Log("소집령: 소환 성전사 턴 시작 자동 행동 후보 추가 (직전 행동 기록 지움)"); }
+            // 2026-12-23 '기술 쓰고 턴이 안 넘어감': 원작은 같은 차례에 이 목록을 한 번 더 부르고(기술 쓴 뒤), 그때 원정+0x4FBC(방금 한 행동)로
+            //   두 번째 자동 행동을 막음. 매번 지우면 같은 차례에 자동 행동이 또 걸려 멈춤 -> (영웅, 라운드)가 바뀐 첫 호출에서만 지움.
+            //   라운드 = 전투(원정+0x4898)+0xA8 (전투 저장 'round' 칸)
+            // 2026-12-23 18:45 직전 행동 기록 지우기는 WritActPre(exe+0x4A5470 입구, 실제 행동자만)로 옮김. 여기는 후보 추가만.
         }
     }
     if (hero && fn && IsHero(hero) && (Bits(hero) & B_SPY) && Readable(hero, 0x1310) && !*((u8*)hero + 0x1306) && InBattle()) {
@@ -961,6 +1006,70 @@ static void CleanupOldFiles(void) {
     }
     if (gone || kept) { char* q = addStr(g_cleanMsg, "예전 파일 정리: 지움 "); q = addNum(q, gone); q = addStr(q, "개, 남김 "); q = addNum(q, kept); q = addStr(q, "개 (크기가 다르거나 지우기 실패)"); *q = 0; g_cleanLog = 1; }
 }
+// 2026-12-24 10:20 사용자: 소집령 성기사 차례 중간에 튕김. hazy_border/DDPT 오류 기록 없이 꺼짐(10:10:55) -> 메모리 접근 오류(C0000005)가 아닌 예외(C++ 예외 등)로 추정.
+//  모든 예외를 먼저 보는 감시(AddVectoredExceptionHandler)로 종류·위치·C++ 예외 이름·스택의 exe 주소를 남김(처음 30개). 흐름은 안 바꿈(계속 찾기 반환).
+typedef void* (__stdcall *AvehFn)(u32, void*);
+static int g_vehLog;
+// 2026-12-24 12:40 사용자 '전투 후퇴·원정 후퇴 말고 비슷한 곳 더 있을까' -> exe 에서 '원정대 영웅 번호(+0x137C)로 명부(+0x1384) 찾기' 22곳 조사.
+//  못 찾았을 때(소환 성기사) 확인 없이 명부 영웅 +0x15B0/+0x15C0 을 바로 읽는 곳 7곳: 아래 표. 이 자리에서 그 레지스터가 0 이라 생기는 읽기 오류만
+//  빈 가짜 명부 영웅(0 으로 채운 버퍼)을 가리키게 바꾸고 이어서 실행(상태 0 = 평범 -> 원작이 '못 찾음'과 비슷하게 넘어감). 그 밖의 오류는 건드리지 않음.
+static u8 g_dummyRoster[0x2000] __attribute__((aligned(16)));
+static const u32 kNullFixRva[] = { 0x438CDA, 0x55DE25, 0x55DE35, 0x56E0DD, 0x58689A, 0x5ADC6A, 0x6104D9, 0x74C52A };
+static const u16 kNullFixReg[] = { 0xA0,     0xC0,     0xC0,     0xA8,     0xC0,     0xC0,     0x80,     0xC8 };   // CONTEXT: rbp, r9, r9, rsi, r9, r9, rcx, r10
+static int g_nullFixLog;
+static long __stdcall VehLog(void* ep) {
+    if (!ep) return 0;
+    u32* rec = *(u32**)ep; u8* ctx = *(u8**)((u8*)ep + 8);
+    if (!rec) return 0;
+    if (rec[0] == 0xC0000005u && ctx && g_base) {
+        u64 rip = *(u64*)(ctx + 0xF8);
+        for (int i = 0; i < (int)(sizeof(kNullFixRva) / 4); i++) if (rip == (u64)g_base + kNullFixRva[i]) {
+            u64* reg = (u64*)(ctx + kNullFixReg[i]);
+            if (*reg == 0) {
+                *reg = (u64)(void*)g_dummyRoster;
+                if (g_nullFixLog++ < 20) Log2i("명부에 없는 영웅(소환 성기사) 읽기 오류 막음 -> 빈 명부 영웅으로 이어감, exe 위치", (int)kNullFixRva[i]);
+                return -1;   // EXCEPTION_CONTINUE_EXECUTION
+            }
+        }
+    }
+    if (g_vehLog >= 30) return 0;
+    u32 code = rec[0];
+    if (code == 0x406D1388u || code == 0x40010006u || code == 0x4001000Au || code == 0x80000003u) return 0;   // 스레드 이름, 디버그 출력, 중단점
+    g_vehLog++;
+    u8* base = g_base; u64 sz = base ? *(u32*)(base + *(u32*)(base + 0x3C) + 0x50) : 0;
+    u64 addr = *(u64*)((u8*)rec + 0x10);
+    char m[700]; char* q = addStr(m, "[예외 감시] 코드 "); q = addHex(q, code);
+    if (base && addr >= (u64)base && addr < (u64)base + sz) { q = addStr(q, " 위치 exe+"); q = addHex(q, addr - (u64)base); }
+    else { q = addStr(q, " 위치 "); q = addHex(q, addr); }
+    u32 np = rec[6];
+    if (code == 0xE06D7363u && np >= 4) {   // C++ 예외: [1]=객체 [2]=ThrowInfo(RVA) [3]=모듈 기준
+        u64* info = (u64*)((u8*)rec + 0x20);
+        u8* mod = (u8*)info[3]; u8* ti = (u8*)info[2];
+        if (mod && ti && Readable(ti, 16)) {
+            u8* cta = mod + *(u32*)(ti + 12);
+            if (Readable(cta, 8) && *(int*)cta > 0) {
+                u8* ct = mod + *(u32*)(cta + 4);
+                if (Readable(ct, 8)) { u8* td = mod + *(u32*)(ct + 4);
+                    if (Readable(td + 16, 64)) { q = addStr(q, " 이름 "); for (int i = 0; i < 60 && td[16 + i]; i++) *q++ = (char)td[16 + i]; } }
+            }
+        }
+    }
+    if (ctx && base) {
+        u64 rsp = *(u64*)(ctx + 0x98); int n = 0;
+        q = addStr(q, " 스택");
+        for (int i = 0; i < 400 && n < 14; i++) {
+            u64* sp = (u64*)(rsp + 8ull * i); if (!Readable(sp, 8)) break;
+            u64 v = *sp; if (v > (u64)base + 0x1000 && v < (u64)base + 0xC00000) { q = addStr(q, " exe+"); q = addHex(q, v - (u64)base); n++; }
+        }
+    }
+    *q = 0; Log(m);
+    return 0;
+}
+static void InstallVeh(void) {
+    void* k = GetModuleHandleA("kernel32.dll"); if (!k) return;
+    AvehFn f = (AvehFn)GetProcAddress(k, "AddVectoredExceptionHandler");
+    if (f && f(1, (void*)&VehLog)) Log("예외 감시 설치 (튕김 원인 기록용, 처음 30개)");
+}
 static void Init(void) {
     g_tried = 1;
     g_base = (u8*)GetModuleHandleW(0);
@@ -970,6 +1079,7 @@ static void Init(void) {
     LogCometSplit();
     if (g_cleanLog) Log(g_cleanMsg);
     if (stamp != EXE_STAMP) { Log("Darkest.exe 빌드가 달라 꺼짐"); return; }
+    InstallVeh();
     g_ok = 1;   // 가상함수표 감싸기는 다른 플러그인(hb_wound 등)이 먼저 설치하도록 300프레임 뒤에
 }
 
@@ -1018,11 +1128,20 @@ static void SaveSetB(u8* at, u32 v, int sz) {
     g_svb[g_svbN].at = at; g_svb[g_svbN].sz = sz; g_svb[g_svbN].old = sz == 4 ? *(u32*)at : *at; g_svbN++;
     if (sz == 4) *(u32*)at = v; else *at = (u8)v;
 }
+// 2026-12-24 17:10 게임 닫을 때 멈춤: 원정 도중 창을 닫으면 원작이 기술 정의를 먼저 풀어버린 뒤 우리 되돌리기가 그 자리에 써서
+// 메모리 접근 오류(hb_trinkets.dll+0x931B). 되돌릴 자리가 아직 쓸 수 있는 메모리인지 보고, 게임 종료(SDL_QUIT) 뒤엔 아예 안 씀.
+static int g_quitting;
+static int Writable(const void* p, SIZE_T n) {
+    MBI_ m; if (!p || !VirtualQuery(p, &m, sizeof(m))) return 0;
+    if (m.state != 0x1000 || (m.prot & 0x101) || !(m.prot & 0xCC)) return 0;
+    return (u8*)p + n <= (u8*)m.base + m.size;
+}
 static void TurnEnd(void) {
-    for (int i = g_svN - 1; i >= 0; i--) cpy64(g_sv[i].at, g_sv[i].old);
-    g_svN = 0;
-    for (int i = g_svbN - 1; i >= 0; i--) { if (g_svb[i].sz == 4) *(u32*)g_svb[i].at = g_svb[i].old; else *g_svb[i].at = (u8)g_svb[i].old; }
-    g_svbN = 0;
+    if (!g_quitting) {
+        for (int i = g_svN - 1; i >= 0; i--) if (Writable(g_sv[i].at, 64)) cpy64(g_sv[i].at, g_sv[i].old);
+        for (int i = g_svbN - 1; i >= 0; i--) { if (!Writable(g_svb[i].at, g_svb[i].sz)) continue; if (g_svb[i].sz == 4) *(u32*)g_svb[i].at = g_svb[i].old; else *g_svb[i].at = (u8)g_svb[i].old; }
+    }
+    g_svN = 0; g_svbN = 0;
     g_turnHero = 0;
 }
 static int g_tlog;
@@ -1038,12 +1157,19 @@ static void SpyMark(void* h) {
     Apply(E_spyMark, h, t);
     if (g_tlog < 40) { g_tlog++; Log("이중 첩자의 가면: 무작위 적에게 표식"); }
 }
+static int HasTrinketStr(u8* hero, const char* id);
 static void TurnStart(void* h) {
     TurnEnd();
     u32 bits = Bits(h);
-    if (!(bits & TURN_BITS)) return;
+    if (!(bits & TURN_BITS)) {
+        // 2026-12-23 17:55 HB_Tester 테스터 수술 장갑만 낀 영웅도 차례 영웅으로 (GloveKill 이 g_turnHero 로 판단)
+        if (HasTrinketStr((u8*)h, "hbt_surgical_glove")) g_turnHero = h;
+        return;
+    }
+    // 2026-12-24 17:10 이중 첩자의 가면 표식이 한 차례에 2~3번: "HBTK Turn Start" 가 장신구 버프마다 + 변덕의 가면 기벽 행동(같은 효과 이름)으로
+    // 한 차례에 여러 번 들어옴 -> 같은 영웅의 차례 끝(HBTK Turn End)이 오기 전엔 표식 한 번만
     g_turnHero = h;
-    if (bits & B_SPY) SpyMark(h);
+    if ((bits & B_SPY) && h != g_spyHero) { g_spyHero = h; SpyMark(h); }
     if (!(bits & (B_FLARE | B_OATH))) return;
     u8* cls = *(u8**)((u8*)h + OFF_HERO_CLS);
     CollectSkills(cls);
@@ -1405,7 +1531,21 @@ static int TownStateVt(void) {   // 1 영지 기본, 2 출정 지도, 3 보급, 
     return 0;
 }
 static void QsSelFrame(void) {
-    static int selMode, selIdx = -1, lg;
+    static int selMode, selIdx = -1, lg, wasRaid;
+    // 2026-12-23 14:50 원정에서 돌아오면(퇴각·완료) 전에 고른 원정 번호를 비움 - 돌아온 뒤 원정 목록 순서가 바뀌어
+    //  같은 번호가 다른 원정(예: 어긋난 세계를 안 열었는데 왕국 '가려진 안개 걷어내기')을 가리키는 일이 있었음
+    {
+        u8* rr = *(u8**)(g_base + RVA_RAID);
+        if (rr) wasRaid = 1;
+        else if (wasRaid) {
+            u8* oo = *(u8**)(g_base + 0x118E138u);
+            if (oo && Readable(oo + 0x1220, 0x30)) {
+                int* pp = (int*)(oo + 0x1248);
+                if (lg < 30) { lg++; char bb[96]; char* q = addStr(bb, "출정 지도: 원정에서 돌아와 전에 고른 원정 선택 비움 (번호 "); q = addNum(q, *pp); q = addStr(q, ")"); *q = 0; Log(bb); }
+                *pp = -1; selIdx = -1; wasRaid = 0;
+            }
+        }
+    }
     int st = TownStateVt(); if (st == 0 || st == 3) return;
     int m = QsMode(); if (!m) return;
     u8* o = *(u8**)(g_base + 0x118E138u); if (!o || !Readable(o + 0x1220, 0x30)) return;
@@ -1414,6 +1554,46 @@ static void QsSelFrame(void) {
         *pidx = -1;
         if (lg < 30) { lg++; char b[96]; char* p = addStr(b, "출정 지도: 지도 종류가 바뀌어 전에 고른 원정 선택 비움 (번호 "); p = addNum(p, idx); p = addStr(p, ")"); *p = 0; Log(b); }
         selIdx = -1; return;
+    }
+    // 2026-12-23 15:00 출정 지도가 열려 있는데 고른 원정의 던전이 지금 지도에서 숨겨진 던전(배치 x < -4000, 예: 어긋난 세계를 안 열었을 때의 hb_kingdom)이면 비움.
+    //  게임이 지도를 열 때 0번 원정을 스스로 고르기도 해서(로그 '번호 0'), 원정에서 돌아올 때 비우는 것만으로는 부족했음.
+    //  원정 목록 = 캠페인+0x1230/+0x1238 (간격 0x2F0), 원정+0x110 = 던전, 던전+0x40 = 이름 해시 (exe 0x3F1035 과 같은 방식)
+    // 2026-12-23 15:05 고른 원정 = 게임과 같은 방식(exe 0x3F1035/0x6E21D1): 0<=번호<개수 -> 목록, 아니면 번호 == 캠페인+0x1220 일 때 캠페인+0x12C0 원정.
+    //  영지로 돌아올 때 게임이 번호 = +0x1220 으로 되돌림(exe 0x3DE6EB) -> 14:50 의 '번호>=0' 검사로는 못 잡았음.
+    if (st == 2) {
+        static int dIdx = -99, dS = -99, dlg;
+        int s1220 = *(int*)(o + 0x1220);
+        u8* qb = *(u8**)(o + 0x1230); u8* qe = *(u8**)(o + 0x1238);
+        long long n = (qb && qe > qb) ? (qe - qb) / 0x2F0 : 0;
+        u8* qq = 0; int cur = *pidx;
+        if (cur >= 0 && cur < n) qq = qb + (long long)cur * 0x2F0;
+        else if (cur == s1220) qq = o + 0x12C0;
+        u32 hk = 0; int fr = 0;
+        if (qq && Readable(qq + 0x110, 8)) {
+            u8* dg = *(u8**)(qq + 0x110);
+            if (dg && Readable(dg + 0x40, 4)) {
+                hk = *(u32*)(dg + 0x40);
+                u8* hobj = g_base + 0x2B8D6A8u; u8* head = *(u8**)(hobj + 0x10);
+                if (head && Readable(head, 0x20)) fr = QsFind(head, *(u8**)(head + 0x08), hk, 0);
+            }
+        }
+        if ((cur != dIdx || s1220 != dS) && dlg < 40) {
+            dlg++; dIdx = cur; dS = s1220;
+            char b3[200]; char* q = addStr(b3, "출정 지도 진단: 번호 "); q = addNum(q, cur); q = addStr(q, ", +1220 "); q = addNum(q, s1220);
+            q = addStr(q, ", 원정 수 "); q = addNum(q, (int)n); q = addStr(q, ", 지도 "); q = addNum(q, m);
+            q = addStr(q, qq == o + 0x12C0 ? ", 특별 원정칸" : (qq ? ", 목록" : ", 없음"));
+            q = addStr(q, ", 던전 숨김 "); q = addNum(q, fr); q = addStr(q, hk == HashStr("hb_kingdom") ? " (hb_kingdom)" : ""); *q = 0; Log(b3);
+        }
+        if (fr == 1) {
+            int nv = (s1220 == -1) ? -1 : -1;   // -1 이 +1220 과 같으면 특별칸이 다시 골라지므로 아래에서 +1220 도 비움
+            if (s1220 == -1 && qq == o + 0x12C0) { /* 특별칸 자체가 숨김 던전 - 번호로는 못 비움 */ }
+            else {
+                if (cur == s1220 && s1220 >= 0) *(int*)(o + 0x1220) = -1;
+                *pidx = nv;
+                if (lg < 30) { lg++; char b2[120]; char* q = addStr(b2, "출정 지도: 지금 지도에 없는 던전의 원정이 골라져 있어 비움 (번호 "); q = addNum(q, cur); q = addStr(q, ", +1220 "); q = addNum(q, s1220); q = addStr(q, ")"); *q = 0; Log(b2); }
+                selIdx = -1; return;
+            }
+        }
     }
     if (st == 2) { selMode = m; selIdx = *pidx; }
 }
@@ -1860,10 +2040,54 @@ static int MemHas(const u8* p, SIZE_T n, const char* id, int L) {
     for (SIZE_T i = 0; i + L + 1 <= n; i++) { if (p[i] != (u8)id[0]) continue; int k = 1; while (k < L && p[i + k] == (u8)id[k]) k++; if (k == L && p[i + L] == 0) return 1; }
     return 0;
 }
+// 2026-12-23 17:55 HB_Tester 테스터 수술 장갑: 착용자 차례에 적이 쓰러지면(기술이든 추가 피해 100 이든) 모든 영웅 체력 +50, 스트레스 -100.
+//   원작 kill_performer 추가효과는 기술로 처치할 때만 걸려서 장갑 추가 피해로 처치하면 안 됐음(사용자 17:48) -> 몬스터 피해 칸에서 직접.
+//   효과 "HBT Glove Kill Heal"/"HBT Glove Kill Stress"(HB_Tester effects, 대상 target) 를 원정대 영웅마다 Apply. HB_Tester 를 끄면 효과가 없어 아무 일 없음.
+static int HasTrinketStr(u8* hero, const char* id);
+static void GloveKill(void* self, void* h) {
+    static void* eH; static void* eS; static int tried, lg; static void* lastH; static int lastHas;
+    if (!h || !IsHero(h) || IsSummon(h)) return;
+    if (MonIsCorpse((u8*)self)) return;
+    {   // 같은 적이 한 번 쓰러질 때 피해 함수가 여러 번 불려 4번씩 회복되던 것(17:57 로그) -> 같은 적은 2초 안에 한 번만
+        static void* lastM; static int lastF;
+        if (self == lastM && g_frameNo - lastF < 120) return;
+        lastM = self; lastF = g_frameNo;
+    }
+    // 2026-12-24 13:20 사용자 '붕괴 상태 성전사가 장갑 끼고 처치했는데 회복 안 됨' + 로그에 아무 줄 없음 -> 이유를 남기고,
+    //   효과 못 찾으면 다음 처치 때 다시 찾기, 장갑 착용 여부는 처치마다 다시 확인(영웅 주소 기준 기억 안 함)
+    static int why;
+    if (!eH || !eS) { eH = FE("HBT Glove Kill Heal"); eS = FE("HBT Glove Kill Stress"); }
+    if (!eH && !eS) { if (why++ < 10) Log("테스터 수술 장갑: 효과 'HBT Glove Kill Heal/Stress' 를 못 찾음 (HB_Tester 모드 효과 안 읽힘?)"); return; }
+    (void)tried; (void)lastH; (void)lastHas;
+    if (!HasTrinketStr((u8*)h, "hbt_surgical_glove")) { if (why++ < 10) Log("테스터 수술 장갑: 처치한 차례 영웅에게서 장갑을 못 찾음"); return; }
+    void** e; void** b = Heroes(&e); int n = 0;
+    if (!b) return;
+    for (void** p = b; p < e; p++) {
+        void* x = *p; if (!x || !IsHero(x)) continue;
+        // 15:05 죽음의 문턱(체력 0) 영웅도 회복 (사용자: 붕괴/빈사 성전사가 처치했는데 회복 안 됨, 로그 '영웅 0명') - 원정대 목록에 있으면 살아 있는 영웅
+        if (eH) Apply(eH, h, x);
+        if (eS) Apply(eS, h, x);
+        n++;
+    }
+    if (lg < 30) { lg++; char m[120]; char* q = addStr(m, "테스터 수술 장갑: 적 처치 -> 영웅 "); q = addNum(q, n); q = addStr(q, "명 체력 +50, 스트레스 -100"); *q = 0; Log(m); }
+}
 static int g_hasHow;
 static int HasTrinketStr(u8* hero, const char* id) {
     int L = SLen(id, 63); g_hasHow = 0;
     if (!Readable(hero, 0x1400)) return 0;
+    // 2026-12-24 13:40 장착 장신구 칸을 먼저 정확히 봄: 영웅+0x1280 인벤토리, +0x8/+0x10 물건(0x5A8 간격), 물건 +0 개수 +4 종류 +0x48 id
+    //   (13:31 로그: 붕괴 상태 성전사에게서 메모리 훑기로 '장갑을 못 찾음' -> 훑기만으로는 놓치는 경우가 있음)
+    {
+        u8* ib = *(u8**)(hero + 0x1288); u8* ie = *(u8**)(hero + 0x1290);
+        if (ib && ie > ib && (u64)(ie - ib) % 0x5A8 == 0 && (u64)(ie - ib) <= 0x5A8 * 8 && Readable(ib, (SIZE_T)(ie - ib))) {
+            for (u8* it = ib; it < ie; it += 0x5A8) {
+                if (*(int*)it <= 0) continue;
+                const char* t = (const char*)it + 0x48; int k = 0;
+                while (k < L && t[k] == id[k]) k++;
+                if (k == L && t[L] == 0) { g_hasHow = 3; return 1; }
+            }
+        }
+    }
     if (MemHas(hero, 0x1400, id, L)) { g_hasHow = 1; return 1; }
     for (u32 o = 0; o + 8 <= 0x1400; o += 8) {
         u8* q = *(u8**)(hero + o);
@@ -2152,6 +2376,8 @@ static void TryHookMonWoundTip(void) {
     g_mtHooked = -1; Log("몬스터 아이콘 설명창 자리에 hb_montray 가로채기가 없어 상처 설명 꺼짐");
 }
 
+
+// (2026-12-25 깃헙 공개 때 보급 되팔기·가방 클릭 진단 기록 기능 삭제 - 사용자 지시. 원인은 다른 모드 Lectern Of Time 이었음)
 // ---------- 낡은 자루: 던전에서 버리면(Shift+클릭) 고급 장신구 3개 전리품 창 (2026-12-15 23:20) ----------
 // 원정 가방 버리기 = exe+0x737070 (rcx = {가방**, 칸 번호 u32 @+8, ...}, 마우스) / 패드 확인 람다 exe+0x737C20 (가상함수표 칸 exe+0xECABF8,
 // rdx = 가방**, r8 = &칸 번호). 가방 +8 = 물건 목록(0x5A8 간격): +0 개수, +4 종류("trinket"), +0x48 id.
@@ -2276,6 +2502,192 @@ static void TryHookTray(void) {
     g_trayHooked = 1; Log("상태 줄 기벽 아이콘: 직접 가로챔 (성문잔해 철벽 아이콘)");
 }
 
+// ---------- 잊혀진 왕국: 기습당한 전투는 화면 색을 어둡게 (2026-12-23) ----------
+// 색보정 고르는 함수 exe+0x7782A0(렌더, 출력A, 출력B, 섞는비율*) 를 가로채 원래 함수 실행 후,
+// 횃불 설정이 hb_unknown_fog(왕국)이고 전투 중(원정+0x4B20 != 0)이며 원정대가 기습당함(전투 원정+0x4898 의 +0x12C == 1)이면
+// 출력B 를 횃불 0단계 색보정(렌더+0x3FB0 = dungeons\hb_kingdom\colour_grade_0.png, 왕국에선 횃불이 안 줄어 평소엔 안 쓰임)으로 바꾸고 비율을 서서히 1로.
+// 야영 기습(렌더+0x4108 > 0) 중엔 건드리지 않음. 앞 20바이트: 13바이트 그대로 + mov rax,[exe+0x118E2C8](rip 상대라 절대주소로 바꿔 씀)
+#define RVA_GRADESEL 0x7782A0u
+typedef void (*GradeSelFn)(u8* rnd, void* outA, void* outB, float* blend);
+typedef void (*HandleSetFn)(void* dst, const void* src);
+static GradeSelFn g_gsNext; static int g_gsHooked, g_gsLog; static float g_gsK; static int g_gsFrame = -1;
+static const u8 kGsProlog[20] = { 0x40,0x53,0x55,0x41,0x54,0x41,0x56,0x41,0x57,0x48,0x83,0xEC,0x40,0x48,0x8B,0x05,0x14,0x60,0xA1,0x00 };
+static void GradeSelHook(u8* rnd, void* outA, void* outB, float* blend) {
+    g_gsNext(rnd, outA, outB, blend);
+    int want = 0;
+    u8* r = *(u8**)(g_base + RVA_RAID);
+    if (r && Readable(r, 0x5300) && rnd && Readable(rnd, 0x4110)) {
+        u8* q = Readable(r + 0x52C0, 8) ? *(u8**)(r + 0x52C0) : 0;
+        if (q && Readable(q + 0x84, 64) && s_eq64((const char*)q + 0x84, "hb_unknown_fog")
+            && *(int*)(r + 0x4B20) != 0 && *(int*)(r + 0x4898 + 0x12C) == 1 && !(*(float*)(rnd + 0x4108) > 0.0f)) want = 1;
+    }
+    if (g_gsFrame != g_frameNo) {   // 한 프레임에 한 번만 비율 움직임 (약 0.5초에 다 바뀜)
+        g_gsFrame = g_frameNo;
+        if (want) { g_gsK += 0.035f; if (g_gsK > 1.0f) g_gsK = 1.0f; }
+        else { g_gsK -= 0.035f; if (g_gsK < 0.0f) g_gsK = 0.0f; }
+        if (want && g_gsLog < 20 && g_gsK >= 1.0f) { g_gsLog++; Log("왕국 기습 전투: 어두운 색보정(colour_grade_0) 적용"); }
+    }
+    if (g_gsK <= 0.0f || !blend || !outB) return;
+    if (!(*(int*)(rnd + 0x3FB0) >= 0 && *(int*)(rnd + 0x3FB4) >= 0)) return;
+    if (!r || !Readable(r, 0x5300) || *(float*)(rnd + 0x4108) > 0.0f) return;
+    ((HandleSetFn)(void*)(g_base + 0x24C500u))(outB, rnd + 0x3FB0);
+    *blend = g_gsK;
+}
+static void TryHookGradeSel(void) {
+    u8* fn = g_base + RVA_GRADESEL; DWORD old;
+    if (g_frames < 300) return;
+    if (fn[0] == 0xFF && fn[1] == 0x25 && *(u32*)(fn + 2) == 0) {
+        g_gsNext = (GradeSelFn)(void*)*(u64*)(fn + 6);
+        if (!VirtualProtect(fn, 14, 0x40, &old)) { g_gsHooked = -1; return; }
+        *(u64*)(fn + 6) = (u64)(void*)&GradeSelHook;
+        VirtualProtect(fn, 14, old, &old); FlushInstructionCache(GetCurrentProcess(), fn, 14);
+        g_gsHooked = 1; Log("색보정 선택 함수: 다른 플러그인 뒤에 이어 붙임"); return;
+    }
+    for (int i = 0; i < 20; i++) if (fn[i] != kGsProlog[i]) { Log("색보정 선택 함수 앞부분이 달라 기습 어둡게 기능 꺼짐"); g_gsHooked = -1; return; }
+    u8* t = (u8*)VirtualAlloc(0, 64, 0x3000, 0x40); if (!t) { g_gsHooked = -1; return; }
+    memcpy(t, fn, 13);
+    t[13] = 0x48; t[14] = 0xA1; *(u64*)(t + 15) = (u64)(g_base + RVA_RAID);      // mov rax, [abs]
+    t[23] = 0xFF; t[24] = 0x25; *(u32*)(t + 25) = 0; *(u64*)(t + 29) = (u64)(fn + 20);
+    g_gsNext = (GradeSelFn)(void*)t;
+    if (!VirtualProtect(fn, 20, 0x40, &old)) { g_gsHooked = -1; return; }
+    fn[0] = 0xFF; fn[1] = 0x25; *(u32*)(fn + 2) = 0; *(u64*)(fn + 6) = (u64)(void*)&GradeSelHook;
+    for (int i = 14; i < 20; i++) fn[i] = 0x90;
+    VirtualProtect(fn, 20, old, &old); FlushInstructionCache(GetCurrentProcess(), fn, 20);
+    g_gsHooked = 1; Log("색보정 선택 함수: 직접 가로챔 (왕국 기습 전투 어둡게)");
+}
+
+// ---------- 선조의 저택(횃불 설정 hb_manor_notorch): 복도 되돌아갈 때 새 전투·굶주림 안 생기게 (2026-12-23) ----------
+// 원작 shared\rules.json 'corridor_return_content' (전역 map exe+0x2ADD8E8, 노드 +0x20 이름 char[32], +0x40 base_chance float,
+//  +0x48 어둠 표). 되돌아간 복도에 exe+0x770464 에서 이 표로 내용물을 굴림. 저택 원정 중에만 ac_battle/ac_hunger 의 base_chance 를 0,
+//  다른 원정이면 원래 값으로 되돌림. (어둠 표 값은 횃불 75 초과면 0 - 저택은 횃불이 안 줄어 그대로 둠)
+#define RVA_CORRRET 0x2ADD8E8u
+static u8* g_crNode[8]; static float g_crOrig[8]; static int g_crN, g_crState = -1, g_crLog;
+static void CrCollect(u8* n, int depth) {
+    if (!n || depth > 20 || !Readable(n, 0x50) || n[0x19]) return;
+    CrCollect(*(u8**)n, depth + 1);
+    const char* k = (const char*)n + 0x20;
+    if (g_crN < 8 && (s_eq64(k, "ac_battle") || s_eq64(k, "ac_hunger"))) { g_crNode[g_crN] = n; g_crOrig[g_crN] = *(float*)(n + 0x40); g_crN++; }
+    CrCollect(*(u8**)(n + 0x10), depth + 1);
+}
+// 2026-12-23 14:50 저택 횃불 없애기: 원정이 쓰는 횃불 설정 = 원정+0x5CD0..0x5CE8 4칸 중 마지막으로 비지 않은 칸 (exe 0x6155F0 횃불 바꾸기 함수가 이렇게 고름)
+//  횃불 설정(exe 0x4FC1D0 읽기): +0 name[0x80], +0x80 id, +0x100 is_dynamic, +0x101 burn_down_enabled, +0x168/+0x170 overlays (원소 char[0x80])
+//  저택 안에서만: burn_down_enabled = 0 (횃불 안 줄어듦 -> 다시 채울 일 없음 -> 선조 대사 반복 없음), overlays 에서 이름에 torch 가 든 것을 뺌(위쪽 횃불 표시)
+//  저택을 나가면 원래 값·원래 overlays 바이트로 되돌림 (다른 던전과 같이 쓰는 설정일 수 있어서)
+static u8* g_tsObj; static u8 g_tsBurn; static u8* g_tsOvEnd; static u8 g_tsOvSave[0x80 * 16]; static int g_tsOvN, g_tsLog;
+static void TorchSetRestore(void) {
+    if (!g_tsObj) return;
+    if (Readable(g_tsObj, 0x180)) {
+        g_tsObj[0x101] = g_tsBurn;
+        u8* b = *(u8**)(g_tsObj + 0x168);
+        if (b && g_tsOvN > 0) { memcpy(b, g_tsOvSave, (SIZE_T)g_tsOvN * 0x80); *(u8**)(g_tsObj + 0x170) = g_tsOvEnd; }
+    }
+    if (g_tsLog++ < 20) Log("선조의 저택 아님: 횃불 설정 원래대로");
+    g_tsObj = 0; g_tsOvN = 0;
+}
+static void TorchSetFrame(int want, u8* r) {
+    if (!want || !r || !Readable(r + 0x5CD0, 0x20)) { TorchSetRestore(); return; }
+    u8* A = 0; for (int i = 3; i >= 0; i--) { u8* p = *(u8**)(r + 0x5CD0 + i * 8); if (p) { A = p; break; } }
+    if (!A || !Readable(A, 0x180)) return;
+    if (A == g_tsObj) { if (A[0x101]) A[0x101] = 0; return; }
+    TorchSetRestore();
+    g_tsObj = A; g_tsBurn = A[0x101]; A[0x101] = 0;
+    u8* b = *(u8**)(A + 0x168); u8* e = *(u8**)(A + 0x170);
+    char m[300]; char* p = addStr(m, "선조의 저택: 횃불 설정 '"); for (int i = 0; i < 40 && A[i]; i++) *p++ = (char)A[i];
+    p = addStr(p, "' 줄어듦 끔, 표시:");
+    if (b && e > b && (e - b) % 0x80 == 0 && (e - b) / 0x80 <= 16 && Readable(b, (SIZE_T)(e - b))) {
+        g_tsOvN = (int)((e - b) / 0x80); g_tsOvEnd = e; memcpy(g_tsOvSave, b, (SIZE_T)(e - b));
+        u8* w = b;
+        for (int k = 0; k < g_tsOvN; k++) {
+            u8* el = g_tsOvSave + k * 0x80; int torch = 0;
+            *p++ = ' '; for (int i = 0; i < 24 && el[i]; i++) *p++ = (char)el[i];
+            for (int i = 0; i + 5 <= 0x80 && el[i]; i++) if (el[i] == 't' && el[i + 1] == 'o' && el[i + 2] == 'r' && el[i + 3] == 'c' && el[i + 4] == 'h') { torch = 1; break; }
+            if (torch) { *p++ = '('; *p++ = 'x'; *p++ = ')'; continue; }
+            memcpy(w, el, 0x80); w += 0x80;
+        }
+        *(u8**)(A + 0x170) = w;
+    }
+    *p = 0; Log(m);
+}
+static void ManorFrame(void) {
+    u8* r = *(u8**)(g_base + RVA_RAID); int want = 0;
+    if (r && Readable(r + 0x52C0, 8)) {
+        u8* q = *(u8**)(r + 0x52C0);
+        if (q && Readable(q + 0x84, 64) && s_eq64((const char*)q + 0x84, "hb_manor_notorch")) want = 1;
+        // 횃불 설정을 넣기 전에 만들어진 저택 원정(이미 진행 중인 세이브)도 잡으려고 던전 이름 해시도 봄: 퀘스트+0x110 = 던전, +0x40 = 이름 해시(h*53+c)
+        if (!want && q && Readable(q + 0x110, 8)) {
+            u8* dg = *(u8**)(q + 0x110); u32 h = 0; for (const char* c = "hb_manor"; *c; c++) h = h * 53 + (u8)*c;
+            if (dg && Readable(dg + 0x40, 4) && *(u32*)(dg + 0x40) == h) want = 1;
+        }
+    }
+    // 2026-12-23 14:30 횃불: 원정 퀘스트의 횃불 설정 이름(퀘스트+0x84, char[64])을 hb_manor_notorch 로 바꿔 넣음
+    //  (세이브에 예전에 만들어진 저택 퀘스트는 이 이름이 비어 있어 횃불이 줄고 위쪽 횃불 표시가 나옴). 바뀐 이름은 원정 세이브에도 남음.
+    //  밝기(원정+0x5F14, 세이브 'torchlight')는 원정마다 한 번 100 으로, 그 뒤엔 76 아래로 떨어졌을 때만 100 (매 프레임 올리면 선조 대사가 반복됨)
+    if (want && r && Readable(r + 0x52C0, 8)) {
+        static u8* lastR; static int lg;
+        u8* q = *(u8**)(r + 0x52C0);
+        (void)q; (void)lg;   // 14:50 퀘스트 횃불 이름 덮어쓰기는 진행 중 원정에 효과 없어 뺌 (TorchSetFrame 이 대신함)
+        if (Readable(r + 0x5F14, 4)) {
+            float* tl = (float*)(r + 0x5F14);
+            if (r != lastR) { lastR = r; if (*tl >= 0.0f && *tl < 100.0f) { Log2i("선조의 저택: 원정 시작 횃불 100 으로 (이전 값)", (int)*tl); *tl = 100.0f; } }
+            else if (*tl >= 0.0f && *tl < 76.0f) { if (lg++ < 10) Log2i("선조의 저택: 횃불이 76 아래로 떨어져 다시 100 (이전 값)", (int)*tl); *tl = 100.0f; }
+        }
+    }
+    TorchSetFrame(want, r);
+    if (want == g_crState) return;
+    if (g_crN == 0) {
+        u8* head = *(u8**)(g_base + RVA_CORRRET);
+        if (!head || !Readable(head, 0x20)) return;
+        CrCollect(*(u8**)(head + 8), 0);
+        if (g_crN == 0) { if (g_crLog++ < 3) Log("선조의 저택: 복도 되돌아감 표(corridor_return_content)에서 ac_battle/ac_hunger 못 찾음"); return; }
+    }
+    for (int i = 0; i < g_crN; i++) *(float*)(g_crNode[i] + 0x40) = want ? 0.0f : g_crOrig[i];
+    g_crState = want;
+    Log2i(want ? "선조의 저택: 되돌아간 복도 새 전투·굶주림 끔 (항목 수)" : "선조의 저택 아님: 되돌아간 복도 전투·굶주림 원래대로 (항목 수)", g_crN);
+}
+
+// 2026-12-24 10:10 사용자: 닼던1 프레임 제한 안 걸려 GPU 혹사(디시 글) -> AMD 설정 앱이 안 보여 직접 못 함 -> 모드에서 제한.
+//  매 프레임 Frame() 끝에서 모니터 주사율(EnumDisplaySettingsW dmDisplayFrequency, 못 얻으면 60)보다 빨리 돌면 남은 시간만큼 쉼.
+//  수직동기화가 이미 걸려 있으면 프레임 간격이 이미 길어서 쉬지 않음(영향 없음). 실제 프레임 수를 처음 몇 번 로그.
+typedef BOOL (__stdcall *QpcFn)(long long*); typedef void (__stdcall *SleepFn)(DWORD); typedef u32 (__stdcall *TbpFn)(u32);
+typedef BOOL (__stdcall *EdsFn)(const u16*, DWORD, void*);
+static int g_fpsInit, g_fpsHz, g_fpsLog; static long long g_fpsFreq, g_fpsNext, g_fpsT0; static int g_fpsCnt, g_fpsSlept;
+static QpcFn g_qpc; static SleepFn g_sleep;
+static void FpsLimit(void) {
+    if (g_fpsInit < 0) return;
+    if (!g_fpsInit) {
+        g_fpsInit = -1;
+        void* k = GetModuleHandleA("kernel32.dll"); if (!k) return;
+        QpcFn qpf = (QpcFn)GetProcAddress(k, "QueryPerformanceFrequency");
+        g_qpc = (QpcFn)GetProcAddress(k, "QueryPerformanceCounter"); g_sleep = (SleepFn)GetProcAddress(k, "Sleep");
+        if (!qpf || !g_qpc || !g_sleep || !qpf(&g_fpsFreq) || g_fpsFreq <= 0) return;
+        static const u16 wm[] = { 'w','i','n','m','m','.','d','l','l',0 };
+        void* w = LoadLibraryW(wm); TbpFn tbp = w ? (TbpFn)GetProcAddress(w, "timeBeginPeriod") : 0; if (tbp) tbp(1);
+        int hz = 0; void* u = GetModuleHandleA("user32.dll");
+        EdsFn eds = u ? (EdsFn)GetProcAddress(u, "EnumDisplaySettingsW") : 0;
+        if (eds) { static u8 dm[256]; for (int i = 0; i < 256; i++) dm[i] = 0; *(u16*)(dm + 68) = 220;
+                   if (eds(0, (DWORD)-1, dm)) hz = (int)*(DWORD*)(dm + 184); }
+        if (hz < 30 || hz > 500) hz = 60;
+        g_fpsHz = hz; g_fpsInit = 1; g_qpc(&g_fpsT0); g_fpsNext = g_fpsT0;
+        Log2i("프레임 제한: 모니터 주사율에 맞춤 (초당 프레임)", hz);
+    }
+    long long now; g_qpc(&now);
+    long long iv = g_fpsFreq / g_fpsHz;
+    g_fpsNext += iv;
+    if (g_fpsNext > now) {
+        long long left = g_fpsNext - now;
+        long long ms = left * 1000 / g_fpsFreq;
+        if (ms >= 2) g_sleep((DWORD)(ms - 1));
+        do { g_qpc(&now); } while (now < g_fpsNext);
+        g_fpsSlept++;
+    } else if (now - g_fpsNext > iv * 2) g_fpsNext = now;   // 많이 늦으면 따라잡기 안 함
+    g_fpsCnt++;
+    if (now - g_fpsT0 >= g_fpsFreq * 10) {
+        if (g_fpsLog < 12) { g_fpsLog++; char m[160]; char* q = addStr(m, "프레임 제한: 최근 10초 평균 초당 프레임 ");
+            q = addNum(q, (int)((long long)g_fpsCnt * g_fpsFreq / (now - g_fpsT0))); q = addStr(q, ", 쉬어서 맞춘 프레임 ");
+            q = addNum(q, g_fpsSlept); q = addStr(q, "/"); q = addNum(q, g_fpsCnt); *q = 0; Log(m); }
+        g_fpsT0 = now; g_fpsCnt = 0; g_fpsSlept = 0;
+    }
+}
 static int g_slots;
 static void Frame(void) {
     if (!g_slots && g_frames >= 300) {
@@ -2287,6 +2699,7 @@ static void Frame(void) {
         HookSlot(RVA_HERO_SLOT52, (void*)&ActOutEach, (void**)&g_aoOrig, "영웅 행동(고난/기벽) 목록");
     }
     g_frameNo++;
+    FpsLimit();
     if (g_rrHooked == 0) TryHookRerank();
     if (g_lkHooked == 0) TryHookLk();   // 0x682D40 가로채기는 안 씀(영지 정보창에서 안 불림, 겹쳐 바꾸면 되돌아감)
     if (g_trayHooked == 0) TryHookTray();
@@ -2294,11 +2707,14 @@ static void Frame(void) {
     if (g_mtHooked == 0) TryHookMonWoundTip();
     if (g_effHooked == 0) TryHookEffect();
     if (g_rlHooked == 0) TryHookRaidLoad();
+    // 2026-12-24 02:10 사용자: 흑백은 야영 기습만 -> 왕국 기습 전투 어둡게(colour_grade_0) 끔
+    // if (g_gsHooked == 0) TryHookGradeSel();
     if (g_frames >= 300) {
         u8* r = *(u8**)(g_base + RVA_RAID); int fight = 0;
         if (r && Readable(r, 0x4900)) { void** b = *(void***)(r + 0x48D0); void** e = *(void***)(r + 0x48D8); fight = b && e > b; }
         // if (!fight) GiveFrame();   // 2026-12-16 00:50 영지 자동 지급 끔 - 3단계: 옛길(plot_tutorial_crypts) 추가 보급품으로 지급
         RelicFrame();
+        ManorFrame();
         GloveFrame();
         QsSelFrame();   // 2026-12-21 지도 종류 바뀌면 전 선택 비움
         // TownStateDiag(); WatchGlobals();   // 13:15 진단 끝 - 대장간은 화면 픽셀로 판단(hb_relicui.c)
@@ -2311,7 +2727,7 @@ static void Frame(void) {
     int battle = InBattle();
     if (battle != 1) { used_shroudN = 0; for (int i = 0; i < 8; i++) wall_cd[i].hero = 0; }
     WritFrame(battle);
-    if (!battle) { if (g_turnHero || g_svN) TurnEnd(); g_snapN = 0; g_trDoneN = 0; q_shroudN = 0; q_flareN = 0; q_capN = 0; q_wgN = 0; q_fangN = 0; q_chalN = 0; q_bwN = 0; q_tfN = 0; g_vfN = 0; g_restN = 0; g_lastAct = 0; return; }
+    if (!battle) { g_spyHero = 0; if (g_turnHero || g_svN) TurnEnd(); g_snapN = 0; g_trDoneN = 0; q_shroudN = 0; q_flareN = 0; q_capN = 0; q_wgN = 0; q_fangN = 0; q_chalN = 0; q_bwN = 0; q_tfN = 0; g_vfN = 0; g_restN = 0; g_lastAct = 0; return; }
     if (battle == 2) g_battleStart = g_frameNo;
     { void** e; void** b = Monsters(&e); int i = 0;   // 피뢰침: 기술 포인터가 바뀐 몬스터 = 최근 행동
       if (b) for (void** p = b; p < e && i < 16; p++, i++) { u8* m = *p; if (!m || !Readable(m, 0x8F0)) continue; void* sk = *(void**)(m + 0x8E0);
@@ -2549,14 +2965,189 @@ static int SmithShovelOwned(void) {
     if (b) for (void** q = b; q < e; q++) if (IsHero(*q) && HasTrinketStr((u8*)*q, "hb_tk_smith_token")) return 1;
     return 0;
 }
+// 2026-12-23 18:00 진단: 사용자 '퀘스트 완료 삽(대장장이의 삽)이 장애물에 효과 없음' - 오늘 로그에 ShovelOk 줄이 없음 -> 버튼 함수가 불리는지, 창 상태·버튼 종류 기록
+static void ShovelDiag(u8* btn) {
+    static int n;
+    if (n >= 40 || !btn || !Readable(btn, 0xA0)) return;
+    n++;
+    u8* vt = *(u8**)btn; int st = (vt && Readable(vt + 0xD88, 4)) ? *(int*)(vt + 0xD88) : -1;
+    char m[200]; char* q = addStr(m, "대장장이의 삽 진단: 장애물 버튼 함수 불림, 창 상태(2여야 진행) "); q = addNum(q, st);
+    q = addStr(q, ", 종류 supply? "); q = addNum(q, *(u32*)(btn + 0x4C) == HashStr("supply"));
+    q = addStr(q, ", 이름 shovel? "); q = addNum(q, *(u32*)(btn + 0x90) == HashStr("shovel")); *q = 0; Log(m);
+}
+// 2026-12-23 18:10 사용자: 손(상호작용)으로 치울 때, 상호작용하는 영웅이 장착했을 때만 패널티 없이. 가방에 있는 건 효과 없음.
+//   상호작용 영웅 = 창+0xD78 (없으면 원정+0x438) - 원작 손 처리 exe+0x711227 과 같음
+static int g_forceShovel;
+static u8* PanelHero(u8* panel) {
+    u8* h = (panel && Readable(panel + 0xD78, 8)) ? *(u8**)(panel + 0xD78) : 0;
+    if (!h) { u8* r = *(u8**)(g_base + RVA_RAID); if (r && Readable(r + 0x438, 8)) h = *(u8**)(r + 0x438); }
+    return (h && IsHero(h)) ? h : 0;
+}
 static int ShovelOk(u8* btn) {
     if (!btn || !Readable(btn, 0xA0)) return 0;
     if (*(u32*)(btn + 0x90) != HashStr("shovel") || *(u32*)(btn + 0x4C) != HashStr("supply")) return 0;
-    int own = SmithShovelOwned();
-    if (g_shLog++ < 30) Log(own == 1 ? "대장장이의 삽: 장애물 치우기 - 영웅이 차고 있어 삽 없이 패널티 없이 치움"
-                          : own == 2 ? "대장장이의 삽: 장애물 치우기 - 가방에 있어 삽 없이 패널티 없이 치움"
-                                     : "대장장이의 삽: 장애물 치우기 - 장신구 없음, 원래대로(삽 쓰기 / 없으면 확인창)");
-    return own ? 1 : 0;
+    if (g_forceShovel) return 1;
+    u8* h = PanelHero(*(u8**)btn);
+    int own = h && HasTrinketStr(h, "hb_tk_smith_token");
+    if (g_shLog++ < 30) Log(own ? "대장장이의 삽: 삽 버튼 - 상호작용 영웅이 장착, 보급품 삽 안 씀"
+                                : "대장장이의 삽: 삽 버튼 - 상호작용 영웅이 미장착, 원래대로");
+    return own;
+}
+// 2026-12-23 18:15 고침: 18:10 판은 골동품 손 버튼(exe+0x714360)에 붙여 장애물에선 안 불림(로그 없음).
+//   장애물 창(exe+0x70F3C0)의 '손으로 치우기'(툴팁 obstacle_tooltip_clear_by_hand) 버튼은 exe+0x714770 (rcx=버튼, [rcx+8]=장애물 창) -> 여기에 붙임
+// 손 버튼: 장애물이고 상호작용 영웅이 대장장이의 삽 장착 -> 가짜 삽 버튼으로 0x70FF50 을 불러
+//   원작 '삽 쓰기' 흐름(삽 아이템 만들어 쓰기 -> 패널티 없이 치움)으로 보냄. 보급품 삽 개수 확인·차감은 건너뜀.
+typedef void (*BtnFn)(void*);
+static int __attribute__((ms_abi)) ShovelHand(u8* btn) {
+    if (g_shHooked != 1 || !btn || !Readable(btn + 8, 8)) return 0;
+    u8* panel = *(u8**)(btn + 8); if (!panel || !Readable(panel + 0xD70, 0x20)) return 0;
+    if (*(int*)(panel + 0xD88) != 2) return 0;
+    u8* h = PanelHero(panel);
+    if (!h || !HasTrinketStr(h, "hb_tk_smith_token")) {
+        if (g_shLog++ < 30) Log("대장장이의 삽: 손으로 장애물 - 상호작용 영웅이 미장착, 원래대로(패널티)");
+        return 0;
+    }
+    static u8 fb[0x100];
+    for (int i = 0; i < 0x100; i++) fb[i] = 0;
+    *(u8**)fb = panel; cpy64((char*)fb + 0xC, "supply"); *(u32*)(fb + 0x4C) = H_SUPPLY;
+    cpy64((char*)fb + 0x50, "shovel"); *(u32*)(fb + 0x90) = HashStr("shovel");
+    g_forceShovel = 1; ((BtnFn)(g_base + 0x70FF50u))(fb); g_forceShovel = 0;
+    if (g_shLog++ < 30) Log("대장장이의 삽: 손으로 장애물 - 상호작용 영웅이 장착, 삽 없이 패널티 없이 치움");
+    return 1;
+}
+// 2026-12-23 18:45 사용자: '자동 행동 기록 지우기는 우리 성기사 차례에만' + '무작위 기술은 직전 기술 말고'
+//  (1) exe+0x4A5470 = 차례 시작 자동 행동(고난/기벽) 판정, 유일한 호출 exe+0x768400 (r8 = 지금 행동하는 배우). 입구에서 소환 성기사면
+//      그 배우의 그 차례 첫 호출에만 원정+0x430 / +0x4FBC(직전 자동 행동 종류) 를 0 -> random_command 가 '연달아 금지'에 안 막힘. 진짜 영웅 차례엔 안 건드림.
+//      (같은 차례 두 번째 호출은 그대로 -> 기술 쓴 뒤 두 번째 자동 행동은 원작처럼 막힘)
+//  (2) exe+0x768C40: random_command 깃발(영웅+0x1310) 차례의 기술 고르기 = exe+0x5AAE30(전투 원정+0x4898, 0) -> rbx = 행동 배우.
+//      소환 성기사면 직전에 쓴 기술과 같으면 다시 고름(최대 12번, 쓸 수 있는 기술이 하나뿐이면 그대로)
+static int g_wpHooked, g_wpLog;
+static void* wpH[8]; static int wpK[8]; static void* wpLast[8];
+static int WritSlot(void* h) {
+    for (int i = 0; i < 8; i++) if (wpH[i] == h) return i;
+    for (int i = 0; i < 8; i++) if (!wpH[i] || !IsSummon(wpH[i])) { wpH[i] = h; wpK[i] = -1; wpLast[i] = 0; return i; }
+    wpH[0] = h; wpK[0] = -1; wpLast[0] = 0; return 0;
+}
+static void __attribute__((ms_abi)) WritActPre(void* actor) {
+    if (!actor || !IsSummon(actor)) return;
+    u8* rd = *(u8**)(g_base + RVA_RAID); if (!rd || !Readable(rd + 0x4898, 0x800)) return;
+    int key = *(int*)(rd + 0x4940) * 64 + (int)*(u32*)(rd + 0x4938);
+    int sl = WritSlot(actor);
+    if (wpK[sl] == key) { if (g_wpLog < 80) { g_wpLog++; Log2i("소집령: 같은 차례 자동 행동 판정 다시 - 기록 그대로 (라운드*64+차례)", key); } return; }
+    wpK[sl] = key;
+    u32 a = *(u32*)(rd + 0x4FBC), b = *(u32*)(rd + 0x430);
+    *(u32*)(rd + 0x4FBC) = 0; *(u32*)(rd + 0x430) = 0;
+    if (g_wpLog < 80) { g_wpLog++; char m[200]; char* q = addStr(m, "소집령: 소환 성기사 차례 자동 행동 판정 - 직전 행동 기록 지움 (라운드*64+차례) "); q = addNum(q, key);
+        q = addStr(q, ", 지우기 전 0x4FBC="); q = addNum(q, a); q = addStr(q, " 0x430="); q = addNum(q, b); *q = 0; Log(m); }
+}
+typedef void* (*PickSkFn)(void* battle, char dl);
+static void* __attribute__((ms_abi)) WritPick(void* battle, void* actor) {
+    PickSkFn f = (PickSkFn)(g_base + 0x5AAE30u);
+    void* sk = f(battle, 0);
+    if (!sk || !actor || !IsSummon(actor)) return sk;
+    int sl = WritSlot(actor); void* last = wpLast[sl]; int n = 0;
+    while (sk == last && n < 12) { void* s2 = f(battle, 0); n++; if (s2) sk = s2; }
+    wpLast[sl] = sk;
+    if (g_wpLog < 80) { g_wpLog++; Log2i(sk == last ? "소집령: 무작위 기술 - 쓸 수 있는 기술이 직전 기술뿐이라 그대로 (다시 고른 횟수)" : "소집령: 무작위 기술 - 직전과 다른 기술 (다시 고른 횟수)", n); }
+    return sk;
+}
+// 2026-12-24 02:25 사용자: 견습 고정맵 원정 완료 -> 검은 화면 멈춤 후 튕김 (12-23 17:46 후퇴 튕김과 같은 자리)
+//  예외 exe+0x2968D5 (트윈 대상 포인터 0 읽기) <- exe+0x79EFAD RaidResultsDisplay::InitCampaignAnimTweens.
+//  exe+0x79EEEB~0x79EF11: 결과 화면 칸(r15, 행동자 번호 +0x98)의 번호를 원정 결과 영웅 기록(0x44바이트, 번호 +0x40)에서 찾아 rbx = 표시물.
+//  못 찾으면 rbx = 0 인 채로 트윈 생성 -> 튕김. 소집령 소환 성기사(전투 끝에 원정대에서 뺌) 번호가 한쪽에만 남는 것으로 추정.
+//  exe+0x79EF97 22바이트(movss xmm3/xmm2, mov rdx,rbx, call [rax+0x18])를 스텁으로: rbx == 0 이면 로그 후 exe+0x79EFE2 로(rbx 쓰는 트윈 2개 건너뜀).
+static int g_rgHooked, g_rgLog;
+static void __attribute__((ms_abi)) ResultsSkip(u8* slot) {
+    if (g_rgLog++ < 20) Log2i("원정 결과 화면: 영웅 기록 못 찾은 칸 -> 그 칸 애니메이션 건너뜀(튕김 방지), 칸 번호(+0x98)",
+                             (slot && Readable(slot + 0x98, 4)) ? *(int*)(slot + 0x98) : -1);
+}
+static void TryHookResults(void) {
+    g_rgHooked = -1;
+    static const u8 w[22] = { 0xF3,0x0F,0x10,0x1D,0x65,0x31,0x45,0x02, 0xF3,0x0F,0x10,0x15,0x59,0x31,0x45,0x02, 0x48,0x8B,0xD3, 0xFF,0x50,0x18 };
+    for (int i = 0; i < 22; i++) if ((g_base + 0x79EF97u)[i] != w[i]) { Log("원정 결과 화면 보호: 자리가 예상과 달라 설치 안 함"); return; }
+    u8* t = (u8*)VirtualAlloc(0, 256, 0x3000, 0x40); if (!t) return;
+    u8* c = t;
+    *c++ = 0x48; *c++ = 0x85; *c++ = 0xDB;                       // test rbx,rbx
+    *c++ = 0x74; u8* jz = c++;                                    // jz skip
+    *c++ = 0x49; *c++ = 0xBB; *(u64*)c = (u64)(g_base + 0x2BF2104u); c += 8;   // mov r11, &xmm3 값
+    *c++ = 0xF3; *c++ = 0x41; *c++ = 0x0F; *c++ = 0x10; *c++ = 0x1B;          // movss xmm3,[r11]
+    *c++ = 0x49; *c++ = 0xBB; *(u64*)c = (u64)(g_base + 0x2BF2100u); c += 8;   // mov r11, &xmm2 값
+    *c++ = 0xF3; *c++ = 0x41; *c++ = 0x0F; *c++ = 0x10; *c++ = 0x13;          // movss xmm2,[r11]
+    *c++ = 0x48; *c++ = 0x8B; *c++ = 0xD3;                       // mov rdx,rbx
+    *c++ = 0xFF; *c++ = 0x50; *c++ = 0x18;                       // call [rax+0x18]
+    u8* back = c;
+    *c++ = 0x49; *c++ = 0xBB; *(u64*)c = (u64)(g_base + 0x79EFADu); c += 8; *c++ = 0x41; *c++ = 0xFF; *c++ = 0xE3;
+    *jz = (u8)(c - (jz + 1));
+    *c++ = 0x48; *c++ = 0x83; *c++ = 0xEC; *c++ = 0x20;          // sub rsp,20
+    *c++ = 0x4C; *c++ = 0x89; *c++ = 0xF9;                       // mov rcx,r15
+    *c++ = 0x48; *c++ = 0xB8; *(u64*)c = (u64)(void*)&ResultsSkip; c += 8; *c++ = 0xFF; *c++ = 0xD0;
+    *c++ = 0x48; *c++ = 0x83; *c++ = 0xC4; *c++ = 0x20;          // add rsp,20
+    // rbx 를 쓰는 트윈이 exe+0x79EFDC 에 하나 더 있음 -> 둘 다 건너뛰고 exe+0x79EFE2 로
+    *c++ = 0x49; *c++ = 0xBB; *(u64*)c = (u64)(g_base + 0x79EFE2u); c += 8; *c++ = 0x41; *c++ = 0xFF; *c++ = 0xE3;
+    (void)back;
+    if (!PatchJmp(0x79EF97u, w, 22, t, "원정 결과 화면 보호")) return;
+    g_rgHooked = 1; Log("원정 결과 화면 보호: 영웅 기록 없는 칸 애니메이션 건너뛰기 설치");
+}
+// 2026-12-24 12:30 사용자: 소집령 성기사 3명 두고 후퇴 -> 멈추고 튕김. 12:22:31 예외 exe+0x74C52A [r10+0x15B0] 읽기, r10 = 0.
+//  exe+0x74C4D4~0x74C546: 원정대 영웅마다 행동자 번호(+0x137C)로 명부(exe+0x556520 결과 +0x20 목록, 번호 +0x1384)에서 같은 영웅을 찾고
+//  그 영웅 상태(+0x15B0)를 봄. 소환 성기사는 명부에 없어 못 찾음 -> r10 = 0 -> 튕김.
+//  exe+0x74C52A 21바이트를 스텁으로: r10 == 0 이면 그 영웅은 건너뜀(exe+0x74C53F 다음 영웅으로).
+static int g_rtHooked, g_rtLog;
+static void __attribute__((ms_abi)) RetreatSkipLog(void) { if (g_rtLog++ < 10) Log("후퇴 확인: 명부에 없는 영웅(소환 성기사) 건너뜀 (튕김 방지)"); }
+static void TryHookRetreatChk(void) {
+    g_rtHooked = -1;
+    static const u8 w[21] = { 0x41,0x8B,0x82,0xB0,0x15,0x00,0x00, 0x83,0xE8,0x05, 0x40,0x0F,0xB6,0xFF, 0x41,0x3B,0xC7, 0x41,0x0F,0x46,0xFF };
+    for (int i = 0; i < 21; i++) if ((g_base + 0x74C52Au)[i] != w[i]) { Log("후퇴 확인 보호: 자리가 예상과 달라 설치 안 함"); return; }
+    u8* t = (u8*)VirtualAlloc(0, 256, 0x3000, 0x40); if (!t) return;
+    u8* c = t;
+    *c++ = 0x4D; *c++ = 0x85; *c++ = 0xD2;            // test r10,r10
+    *c++ = 0x74; u8* jz = c++;                         // jz skip
+    for (int i = 0; i < 21; i++) *c++ = w[i];
+    u8* back = c;
+    // 2026-12-24 13:00 고침: 12:30 판은 mov r11,주소 / jmp r11 로 돌아가서 r11(이 반복문의 명부 포인터)을 망가뜨림 -> exe+0x74C510 에서 튕김.
+    //   jmp [rip+0] + 8바이트 주소로 돌아감(레지스터 안 건드림)
+    *c++ = 0xFF; *c++ = 0x25; *(u32*)c = 0; c += 4; *(u64*)c = (u64)(g_base + 0x74C53Fu); c += 8;
+    *jz = (u8)(c - (jz + 1));
+    // skip: 레지스터 보존하고 로그 한 줄 (rax/rcx/rdx/r8~r11 저장)
+    *c++ = 0x50; *c++ = 0x51; *c++ = 0x52; *c++ = 0x41; *c++ = 0x50; *c++ = 0x41; *c++ = 0x51; *c++ = 0x41; *c++ = 0x52; *c++ = 0x41; *c++ = 0x53;  // 7 push (56)
+    *c++ = 0x48; *c++ = 0x83; *c++ = 0xEC; *c++ = 0x28;   // sub rsp,28 -> 정렬(본체 rsp 16배수 + 56 + 40 = 96)
+    *c++ = 0x48; *c++ = 0xB8; *(u64*)c = (u64)(void*)&RetreatSkipLog; c += 8; *c++ = 0xFF; *c++ = 0xD0;
+    *c++ = 0x48; *c++ = 0x83; *c++ = 0xC4; *c++ = 0x28;
+    *c++ = 0x41; *c++ = 0x5B; *c++ = 0x41; *c++ = 0x5A; *c++ = 0x41; *c++ = 0x59; *c++ = 0x41; *c++ = 0x58; *c++ = 0x5A; *c++ = 0x59; *c++ = 0x58;
+    *c++ = 0xEB; *c = (u8)(back - (c + 1)); c++;
+    if (!PatchJmp(0x74C52Au, w, 21, t, "후퇴 확인 보호")) return;
+    g_rtHooked = 1; Log("후퇴 확인 보호: 명부에 없는 영웅 건너뛰기 설치");
+}
+static void TryHookWrit(void) {
+    g_wpHooked = -1;
+    static const u8 wA[12] = { 0x48,0x89,0x5C,0x24,0x08, 0x55, 0x56, 0x57, 0x41,0x54, 0x41,0x55 };
+    static const u8 wP[22] = { 0x33,0xD2, 0x4C,0x8D,0xAE,0x98,0x48,0x00,0x00, 0x49,0x8B,0xCD, 0xE8,0xDF,0x21,0xE4,0xFF, 0xE9,0xE2,0x00,0x00,0x00 };
+    for (int i = 0; i < 12; i++) if ((g_base + 0x4A5470u)[i] != wA[i]) { Log("소집령: 자동 행동 판정 함수가 예상과 달라 설치 안 함"); return; }
+    for (int i = 0; i < 22; i++) if ((g_base + 0x768C40u)[i] != wP[i]) { Log("소집령: 무작위 기술 고르기 자리가 예상과 달라 설치 안 함"); return; }
+    u8* t = (u8*)VirtualAlloc(0, 512, 0x3000, 0x40); if (!t) return;
+    u8* c = t;
+    // 스텁 A: push rcx,rdx,r8,r9 / sub rsp,28 / mov rcx,r8 / call WritActPre / add / pop / 원래 12바이트 / jmp 0x4A547C
+    u8* sA = c;
+    *c++ = 0x51; *c++ = 0x52; *c++ = 0x41; *c++ = 0x50; *c++ = 0x41; *c++ = 0x51; *c++ = 0x48; *c++ = 0x83; *c++ = 0xEC; *c++ = 0x28;
+    *c++ = 0x4C; *c++ = 0x89; *c++ = 0xC1;                                  // mov rcx,r8
+    *c++ = 0x48; *c++ = 0xB8; *(u64*)c = (u64)(void*)&WritActPre; c += 8; *c++ = 0xFF; *c++ = 0xD0;
+    *c++ = 0x48; *c++ = 0x83; *c++ = 0xC4; *c++ = 0x28; *c++ = 0x41; *c++ = 0x59; *c++ = 0x41; *c++ = 0x58; *c++ = 0x5A; *c++ = 0x59;
+    for (int i = 0; i < 12; i++) *c++ = wA[i];
+    *c++ = 0x49; *c++ = 0xBB; *(u64*)c = (u64)(g_base + 0x4A547Cu); c += 8; *c++ = 0x41; *c++ = 0xFF; *c++ = 0xE3;
+    c = (u8*)(((u64)c + 15) & ~15ull);
+    // 스텁 P: lea r13,[rsi+4898] / mov rcx,r13 / mov rdx,rbx / sub rsp,20 / call WritPick / add rsp,20 / jmp 0x768D38 (rax = 기술)
+    u8* sP = c;
+    *c++ = 0x4C; *c++ = 0x8D; *c++ = 0xAE; *(u32*)c = 0x4898; c += 4;
+    *c++ = 0x49; *c++ = 0x8B; *c++ = 0xCD;
+    *c++ = 0x48; *c++ = 0x8B; *c++ = 0xD3;
+    *c++ = 0x48; *c++ = 0x83; *c++ = 0xEC; *c++ = 0x20;
+    *c++ = 0x48; *c++ = 0xB8; *(u64*)c = (u64)(void*)&WritPick; c += 8; *c++ = 0xFF; *c++ = 0xD0;
+    *c++ = 0x48; *c++ = 0x83; *c++ = 0xC4; *c++ = 0x20;
+    *c++ = 0x49; *c++ = 0xBB; *(u64*)c = (u64)(g_base + 0x768D38u); c += 8; *c++ = 0x41; *c++ = 0xFF; *c++ = 0xE3;
+    if (!PatchJmp(0x4A5470u, wA, 12, sA, "자동 행동 판정")) return;
+    if (!PatchJmp(0x768C40u, wP, 22, sP, "무작위 기술 고르기")) return;
+    g_wpHooked = 1;
+    Log("소집령: 자동 행동 판정 입구·무작위 기술 고르기 가로챔 (소환 성기사 차례만 기록 지움, 직전 기술 피함)");
 }
 static void TryHookShovel(void) {
     g_shHooked = -1;
@@ -2565,10 +3156,12 @@ static void TryHookShovel(void) {
     u8* s = g_base + 0x70FF50u;
     for (int i = 0; i < 3; i++) if (s[13 + i] != nxt[i]) { Log("대장장이의 삽: 장애물 버튼 함수가 예상과 달라 설치 안 함"); return; }
     if (*(u32*)(g_base + 0x70FF63u) != 0x0D88B883u) { Log("대장장이의 삽: 장애물 버튼 함수 안쪽이 예상과 달라 설치 안 함"); return; }
-    u8* t = (u8*)VirtualAlloc(0, 128, 0x3000, 0x40); if (!t) return;
+    u8* t = (u8*)VirtualAlloc(0, 512, 0x3000, 0x40); if (!t) return;
     u8* c = t;
     for (int i = 0; i < 13; i++) *c++ = want[i];                       // 원래 앞부분 (스택 모양 같게)
     *c++ = 0x48; *c++ = 0x8B; *c++ = 0xD9;                             // mov rbx,rcx
+    *c++ = 0x48; *c++ = 0xB8; *(u64*)c = (u64)(void*)&ShovelDiag; c += 8; *c++ = 0xFF; *c++ = 0xD0;   // call ShovelDiag(rcx=버튼) 2026-12-23 진단
+    *c++ = 0x48; *c++ = 0x8B; *c++ = 0xCB;                             // mov rcx,rbx
     *c++ = 0x48; *c++ = 0x8B; *c++ = 0x01;                             // mov rax,[rcx]
     *c++ = 0x83; *c++ = 0xB8; *(u32*)c = 0xD88; c += 4; *c++ = 0x02;   // cmp dword [rax+0xD88],2
     *c++ = 0x74; *c++ = 0x0D;                                          // je +13
@@ -2584,6 +3177,22 @@ static void TryHookShovel(void) {
     *c++ = 0x49; *c++ = 0xBB; *(u64*)c = (u64)(g_base + 0x70FFE7u); c += 8; *c++ = 0x41; *c++ = 0xFF; *c++ = 0xE3;   // 삽 빼기 건너뛰고 치우기
     if (!PatchJmp(0x70FF50u, want, 13, t, "장애물 치우기 버튼")) return;
     g_shHooked = 1;
+    {   // 장애물 손으로 치우기 버튼 exe+0x714770
+        static const u8 wH[13] = { 0x48,0x89,0x5C,0x24,0x10,0x57,0x48,0x83,0xEC,0x70,0x48,0x8B,0xF9 };
+        u8* hs = g_base + 0x714770u; int ok = 1;
+        for (int i = 0; i < 13; i++) if (hs[i] != wH[i]) ok = 0;
+        if (!ok) Log("대장장이의 삽: 장애물 손 버튼 함수가 예상과 달라 설치 안 함");
+        else {
+            u8* c2 = t + 0x100; c = c2;   // 같은 메모리 뒤쪽 (VirtualAlloc 은 한 페이지)
+            *c++ = 0x51; *c++ = 0x52; *c++ = 0x48; *c++ = 0x83; *c++ = 0xEC; *c++ = 0x28;
+            *c++ = 0x48; *c++ = 0xB8; *(u64*)c = (u64)(void*)&ShovelHand; c += 8; *c++ = 0xFF; *c++ = 0xD0;
+            *c++ = 0x48; *c++ = 0x83; *c++ = 0xC4; *c++ = 0x28; *c++ = 0x5A; *c++ = 0x59;
+            *c++ = 0x85; *c++ = 0xC0; *c++ = 0x74; *c++ = 0x01; *c++ = 0xC3;
+            for (int i = 0; i < 13; i++) *c++ = wH[i];
+            *c++ = 0x49; *c++ = 0xBB; *(u64*)c = (u64)(hs + 13); c += 8; *c++ = 0x41; *c++ = 0xFF; *c++ = 0xE3;
+            if (PatchJmp(0x714770u, wH, 13, c2, "장애물 손 버튼")) Log("대장장이의 삽: 장애물 손으로 치우기 버튼 가로챔 (장착 영웅이면 패널티 없이)");
+        }
+    }
     Log("대장장이의 삽: 장애물 치우기 버튼 가로챔 (장신구가 있으면 삽 대신)");
 }
 
@@ -2630,6 +3239,11 @@ static void VestalCheckHero(u8* h) {
 static void VestalFrame(void) {   // GloveFrame(15프레임마다) 안에서 -> 약 1초마다
     static int cd; if (++cd < 4) return; cd = 0;
     if (g_vsN > 0) return;   // 직업 정의는 게임 내내 하나 -> 한 번 붙이면 끝
+    // 2026-12-25 02:36 영지 불러오다 튕김: 게임의 불러오기 스레드가 영웅 직업 기술을 읽는 그 순간 여기서 효과 목록을 늘려(옛 버퍼 해제)
+    //   그 스레드가 풀린 메모리를 읽음(ucrtbase+0x33D60, 스택 exe+0x45A1A1/0x238720...). 영지가 다 불러와진 뒤(영지 골드가 약 12초 이상 계속 읽힘)에만 붙임.
+    static int stable;
+    if (EstateGold() < 0) { stable = 0; return; }
+    if (stable < 3) { stable++; return; }
     void** e; void** b = Heroes(&e);
     if (b) for (void** p = b; p < e; p++) VestalCheckHero((u8*)*p);
     if (g_vsN > 0) return;
@@ -2729,6 +3343,51 @@ static int KtPatchCls(u8* cls, int add) {
     }
     return n;
 }
+
+
+// 12-25 12:20 0.00123 은 메모리에 16개 이상 흔함 -> 두뇌 표식 값을 0.000731957 로 바꿈.
+// 12-25 12:10 문자열 옆 찾기 실패(로그 '못 찾음') -> 문자열 상관없이 쓰기 가능한 메모리 전체에서 0.00123 값(float 또는 double)을 모두 찾아 바꿈.
+static void* g_ktDesP[16]; static u8 g_ktDesD[16]; static int g_ktDesN; static int g_ktScanned, g_ktOn;
+static int KtNear(double v) { return v > 0.00073195 && v < 0.00073196; }
+static void KtFindDesire(void) {
+    g_ktDesN = 0; u8* a = (u8*)0x10000; MBI_ m; int regions = 0, nf = 0, nd = 0;
+    while ((u64)a < 0x7FFFFFFF0000ull && VirtualQuery(a, &m, sizeof(m))) {
+        u8* rb = (u8*)m.base; SIZE_T rs = m.size;
+        if (m.state == 0x1000 && (m.prot == 0x04 || m.prot == 0x40 || m.prot == 0x08) && !(m.prot & 0x100) && rs < (SIZE_T)1024 * 1024 * 1024) {
+            regions++;
+            for (SIZE_T k = 0; k + 8 <= rs && g_ktDesN < 16; k += 4) {
+                float f = *(float*)(rb + k);
+                if (f == 0.000731957f) { g_ktDesP[g_ktDesN] = rb + k; g_ktDesD[g_ktDesN++] = 0; nf++; continue; }
+                if ((k & 7) == 0 && *(double*)(rb + k) == 0.000731957) { g_ktDesP[g_ktDesN] = rb + k; g_ktDesD[g_ktDesN++] = 1; nd++; k += 4; }
+            }
+        }
+        a = rb + rs; if (!rs) break;
+    }
+    if (g_ktLog < 80) { g_ktLog++; char msg[200]; char* q = addStr(msg, "왕 잔재주: 0.000731957 값 float "); q = addNum(q, nf); q = addStr(q, "개, double "); q = addNum(q, nd); q = addStr(q, "개 찾음 (메모리 구역 "); q = addNum(q, regions); q = addStr(q, ")"); *q = 0; Log(msg); }
+}
+static void KtSet(int on) {
+    int ok = 0;
+    if (g_ktDesN > 6) { if (g_ktLog < 80) { g_ktLog++; Log("왕 잔재주: 표식 값이 너무 많아(6개 초과) 안전상 안 바꿈"); } return; }
+    for (int i = 0; i < g_ktDesN; i++) {
+        void* p = g_ktDesP[i]; if (!Readable(p, 8)) continue;
+        if (g_ktDesD[i]) { double* d = (double*)p; if (KtNear(*d) || *d == 100000.0) { *d = on ? 100000.0 : 0.000731957; ok++; } }
+        else { float* f = (float*)p; if (KtNear(*f) || *f == 100000.0f) { *f = on ? 100000.0f : 0.000731957f; ok++; } }
+    }
+    g_ktOn = on && ok;
+    if (g_ktLog < 80) { g_ktLog++; char m[120]; char* q = addStr(m, on ? "왕 잔재주 신호 켬: 값 " : "왕 잔재주 신호 끔: 값 "); q = addNum(q, ok); q = addStr(q, "개 바꿈"); *q = 0; Log(m); }
+}
+static void KtSignal(void* hero, const char* why) {
+    (void)hero; if (g_ktOn) return;
+    if (g_ktDesN == 0 && g_ktScanned < 3) { g_ktScanned++; KtFindDesire(); }
+    if (!g_ktDesN) return;
+    if (g_ktLog < 80) { g_ktLog++; char m[200]; char* q = addStr(m, "왕 전투: 영웅이 회피/보호 기술 ("); q = addStr(q, why); q = addStr(q, ") -> 왕 다음 차례에 잔재주"); *q = 0; Log(m); }
+    KtSet(1);
+}
+static void KtRestore(const char* why) {
+    if (!g_ktOn) return;
+    if (g_ktLog < 80) { g_ktLog++; char m[160]; char* q = addStr(m, "왕 잔재주 신호 되돌림 ("); q = addStr(q, why); q = addStr(q, ")"); *q = 0; Log(m); }
+    KtSet(0);
+}
 static void KingTrickFrame(void) {
     // 2026-12-21: 게임 시작 직후엔 효과 목록이 아직 없어 0개로 끝나던 것 -> 찾을 때까지 다시 시도 (약 1초마다)
     if (!g_ktLooked) {
@@ -2748,17 +3407,47 @@ static void KingTrickFrame(void) {
     void** e; void** b = Heroes(&e);
     int king = 0;
     if (b) for (void** p = b; p < e; p++) if (IsHero(*p)) { float eye = *(float*)((u8*)*p + 0xB70u + 82u * 4u); if (eye > 0.005f && eye < 100.0f) king = 1; }
+    // 2026-12-25 11:00 사용자: 조련사 단일 회피 버프에도 잔재주 반응 없음. 로그에 '왕 전투:' 가 한 번도 없음 = 위 눈 능력치로 왕 전투를 못 알아봄.
+    //   전투 몬스터 직업 id(몬스터+0x1468 -> +8)가 hb_king 으로 시작하면 왕 전투로 봄.
+    if (!king && b) {
+        void** me; void** mb = Monsters(&me);
+        if (mb) for (void** p = mb; p < me; p++) {
+            u8* m = (u8*)*p; if (!m || !Readable(m, 0x1470)) continue;
+            u8* cls = *(u8**)(m + 0x1468); if (!cls || !Readable(cls, 0x20)) continue;
+            if (StrEqN((const char*)cls + 8, "hb_king", 7)) { king = 1; break; }
+        }
+    }
+    if (king && !g_ktKing && g_ktDesN == 0 && g_ktScanned < 3) { g_ktScanned++; KtFindDesire(); }   // 전투 시작 때 미리 찾아 둠
     if (king) {
+        // 2026-12-25 12:00 사용자: 화상 신호는 싫음(다른 화상과 섞임) -> 성문대장처럼 조건이 되면 왕이 바로 그 기술을 고르게.
+        //   두뇌 hb_king_A 의 잔재주 욕구를 specific_skill(기본 0.00123 = 사실상 안 씀)로 바꾸고, 영웅이 회피/보호 기술을 쓰면
+        //   그 값을 메모리에서 100000 으로 올림 -> 왕 다음 차례에 잔재주. 왕이 쓰면(HB King Trick Stress) 또는 전투 끝나면 되돌림.
+        //   신호: 효과 적용 가로채기에서 회피/보호 효과를 영웅이 걸 때, 또는 영웅 현재 기술(+0x8E0)이 회피/보호 기술로 바뀔 때.
+        static void* s_ktPrevSk[8]; static void* s_ktPrevH[8];
+        int hi = 0;
+        for (void** p = b; p < e && hi < 8; p++, hi++) {
+            if (!IsHero(*p)) continue;
+            u8* sk = *(u8**)((u8*)*p + 0x8E0);
+            if (s_ktPrevH[hi] == *p && sk != s_ktPrevSk[hi] && IsSkillPtr(sk)) {
+                void*** v = (void***)(sk + 0x3C8); void** vb = v[0]; void** ve = v[1]; int dz = 0;
+                if (vb && ve > vb && ve - vb <= 64 && Readable(vb, (SIZE_T)((u8*)ve - (u8*)vb))) for (void** q = vb; q < ve; q++) if (KtIsDodge(*q)) dz = 1;
+                if (dz) KtSignal(*p, (char*)sk + 8);
+            }
+            s_ktPrevH[hi] = *p; s_ktPrevSk[hi] = sk;
+        }
         for (void** p = b; p < e; p++) {
             if (!IsHero(*p)) continue;
             u8* cls = *(u8**)((u8*)*p + OFF_HERO_CLS); if (!cls) continue;
             int seen = 0; for (int i = 0; i < g_ktClsN; i++) if (g_ktCls[i] == cls) seen = 1;
             if (seen || g_ktClsN >= 8) continue;
             g_ktCls[g_ktClsN++] = cls;
-            int n = KtPatchCls(cls, 1);
-            if (g_ktLog < 60) { g_ktLog++; char m[160]; char* q = addStr(m, "왕 전투: "); q = addStr(q, Readable(cls + 0x48, 8) ? (char*)cls + 0x48 : "?"); q = addStr(q, " 회피/보호 기술 단계 "); q = addNum(q, n); q = addStr(q, "개에 표식 붙임"); *q = 0; Log(m); }
+            int n = 0;   // 12-25 12:00 기술에 화상 표식 붙이기 그만 (예전 판이 붙인 게 남아 있으면 아래 '전투 끝'에서 뗌)
+            if (g_ktLog < 60) { g_ktLog++; char m[160]; char* q = addStr(m, "왕 전투: "); q = addStr(q, Readable(cls + 0x48, 8) ? (char*)cls + 0x48 : "?"); q = addStr(q, " 감시 시작"); (void)n; *q = 0; Log(m); }
         }
-    } else if (g_ktClsN > 0) {
+    }
+    if (!king && g_ktKing) KtRestore("왕 전투 끝");
+    g_ktKing = king;
+    if (!king && g_ktClsN > 0) {
         int n = 0; for (int i = 0; i < g_ktClsN; i++) n += KtPatchCls(g_ktCls[i], 0);
         g_ktClsN = 0;
         if (g_ktLog < 60) { g_ktLog++; char m[100]; char* q = addStr(m, "왕 전투 끝: 표식 뗌 "); q = addNum(q, n); q = addStr(q, "개"); *q = 0; Log(m); }
@@ -2769,6 +3458,9 @@ static void GloveFrame(void) {
     static int cd; if (++cd < 15) return; cd = 0;
     if (g_cuHooked == 0) TryHookCurioUse();
     if (g_shHooked == 0) TryHookShovel();
+    if (g_wpHooked == 0) TryHookWrit();
+    if (g_rgHooked == 0) TryHookResults();
+    if (g_rtHooked == 0) TryHookRetreatChk();
     VestalFrame();
     KingTrickFrame();
     if (!(g_ruCnt > 0 && g_frameNo - g_ruLast < 120)) { g_glvTok = 0; return; }
@@ -2801,7 +3493,7 @@ __declspec(dllexport) void DDPLUG_OnFrame(void* window) {
     Frame();
     if (g_frames >= 300) RelicUiFrame(window);
 }
-__declspec(dllexport) int DDPLUG_OnEvent(void* ev) { if (!g_ok) return 0; return RelicUiEvent(ev); }
+__declspec(dllexport) int DDPLUG_OnEvent(void* ev) { if (ev && *(u32*)ev == 0x100) g_quitting = 1; if (!g_ok) return 0; return RelicUiEvent(ev); }
 __declspec(dllexport) void DDPLUG_OnContextDestroyed(void* ctx) { (void)ctx; }
 
 BOOL WINAPI DllMainCRTStartup(void* h, DWORD reason, void* r) {
