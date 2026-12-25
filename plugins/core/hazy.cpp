@@ -459,7 +459,7 @@ static const bool kManorMenu = false;   // 폐허 저택 메뉴는 끔 (어긋�
 static float g_hoverA = 0;
 static TownState g_state = TownState::None;
 static bool g_hazy = false;               // 흐릿한 경계선 모드 (출정 지도가 열려 있는 동안)
-static int g_openStep = 0, g_openWait = 0;// 출정 버튼 누르기 순서
+static int g_openStep = 0, g_openWait = 0, g_openHold = 0;// 출정 버튼 누르기 순서
 static bool g_injecting = false;
 static bool g_lastQsOpen = false, g_lastProvOpen = false;
 static const float EMBARK_X = 958, EMBARK_Y = 1008;   // "출정" 버튼 (1080 기준)
@@ -861,9 +861,15 @@ extern "C" __declspec(dllexport) void DDPLUG_OnFrame(SDL_Window* w) {
             g_hazy = !g_hazy; ApplyLayout(g_hazy ? Mode::Hazy : Mode::Normal); g_gateBusy = false; g_openStep = 0;
         }
         else switch (g_openStep) {
-            case 1: if (!townFree) { if (++g_openWait > 600) { Log("영지가 다른 창 상태(%s) -> 출정 자동 누르기 취소", VtName(g_stateVt)); g_openStep = 0; } break; }
-                    g_openWait = 0; PushMouse(SDL_MOUSEMOTION, ex, ey); g_openStep = 2; break;
-            case 2: PushMouse(SDL_MOUSEBUTTONDOWN, ex, ey); g_openStep = 3; break;
+            // 2026-12-25 22:30 사용자: 아직도 가끔 역마차·묘지 창이 열림 (로그: 영지 상태는 계속 Idle -> 건물 창은 영지 상태로 안 잡힘).
+            //   (1) 영지가 20프레임 연속 Idle 일 때만 누름 (지도 닫히는 화면 전환 중엔 출정 버튼이 아직 안 받아서 클릭이 뒤의 건물로 감)
+            //   (2) 누르는 동안(1~4단계) 진짜 마우스 움직임/클릭은 게임에 안 넘김 (사이에 진짜 움직임이 끼면 마우스 밑 건물이 눌림) - DDPLUG_OnEvent
+            //   (3) 버튼 위로 옮긴 뒤 2프레임 기다렸다가 누름
+            case 1: { static int freeRun = 0; if (!townFree) { freeRun = 0; if (++g_openWait > 600) { Log("영지가 다른 창 상태(%s) -> 출정 자동 누르기 취소", VtName(g_stateVt)); g_openStep = 0; } break; }
+                    if (++freeRun < 20) break; freeRun = 0;
+                    g_openWait = 0; PushMouse(SDL_MOUSEMOTION, ex, ey); g_openStep = 2; g_openHold = 0; break; }
+            case 2: if (++g_openHold < 3) { PushMouse(SDL_MOUSEMOTION, ex, ey); break; }
+                    PushMouse(SDL_MOUSEBUTTONDOWN, ex, ey); g_openStep = 3; break;
             case 3: PushMouse(SDL_MOUSEBUTTONUP, ex, ey); g_openStep = 4; g_openWait = 0; g_openClickT = NowMs(); g_transT = g_trans ? g_transT : NowMs(); break;
             case 4: PushMouse(SDL_MOUSEMOTION, g_winMx, g_winMy); g_openStep = 5; break;
             case 5:
@@ -1001,6 +1007,11 @@ extern "C" __declspec(dllexport) void DDPLUG_OnFrame(SDL_Window* w) {
 
 extern "C" __declspec(dllexport) int DDPLUG_OnEvent(SDL_Event* ev) {
     if (!g_ok || !ev || g_injecting) return 0;
+    // 출정 자동 누르기 중(1~4단계)에는 진짜 마우스 입력을 게임에 안 넘김 (가짜 입력은 which == kFakeId)
+    if (g_openStep >= 1 && g_openStep <= 4) {
+        if (ev->type == SDL_MOUSEMOTION && ev->motion.which != kFakeId) { g_winMx = ev->motion.x; g_winMy = ev->motion.y; return 1; }
+        if ((ev->type == SDL_MOUSEBUTTONDOWN || ev->type == SDL_MOUSEBUTTONUP) && ev->button.which != kFakeId) return 1;
+    }
     bool fake = (ev->type == SDL_MOUSEMOTION && ev->motion.which == kFakeId) ||
                 ((ev->type == SDL_MOUSEBUTTONDOWN || ev->type == SDL_MOUSEBUTTONUP) && ev->button.which == kFakeId) ||
                 ((ev->type == SDL_KEYDOWN || ev->type == SDL_KEYUP) && ev->key.padding2 == 0x5A);
