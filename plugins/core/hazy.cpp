@@ -89,6 +89,11 @@ static Img g_naRef; static volatile GLuint g_naTex = 0; static volatile bool g_f
 static GLuint g_fogTex = 0, g_fogTipTex = 0; static Img g_fogImg, g_fogTip;
 static volatile bool g_swapBg = false;
 static Img g_qsRef, g_provRef;      // 원본 출정 지도 배경 / 보급 화면 배경 (비교용)
+// 2026-12-24 15:40 다른 모드가 출정 지도/보급 화면 배경 그림을 바꾸면(같은 파일 이름) 원본과 안 맞아 지도를 못 알아봄(사용자 15:34)
+//  -> mods\* 와 창작마당 폴더의 같은 이름 그림도 비교 후보로 읽어 둠. 맞은 그림을 g_qsRef/g_provRef 로 바꿔 씀(밝기 계산용)
+struct AltRef { std::wstring path; int w = 0, h = 0; std::vector<unsigned char> rows; };   // 비교에 쓰는 세 줄(h/4, h/2, 3h/4)만 보관 (메모리 아낌)
+static std::vector<AltRef> g_qsAlt, g_provAlt;
+static int g_qsRun = 0, g_qsLastRun = 0;   // 출정 지도가 연속으로 보인 프레임 수 / 직전에 보였던 길이 (검은 화면 오작동 방지, 12-18 바이너리 패치를 소스로 옮김)
 static volatile LONG g_qsBound = 0, g_provBound = 0; // 이번 프레임에 묶였는지
 static void WINAPI Hook_Bind(GLenum target, GLuint tex) {
     if (target == GL_TEXTURE_2D && tex) {
@@ -111,6 +116,25 @@ static double CompareRef(const Img& ref, GLsizei w, GLsizei h, GLenum fmt, const
     }
     return diff / n;
 }
+static double CompareAlt(const AltRef& ref, GLsizei w, GLsizei h, GLenum fmt, const void* data) {
+    if (ref.w == 0 || w != ref.w || h != ref.h) return 1e9;
+    int bpp = (fmt == GL_RGBA || fmt == GL_BGRA) ? 4 : (fmt == GL_RGB || fmt == GL_BGR) ? 3 : 0;
+    if (!bpp) return 1e9;
+    bool bgr = fmt == GL_BGRA || fmt == GL_BGR;
+    const unsigned char* d = (const unsigned char*)data;
+    double diff = 0; int n = 0, row = 0;
+    for (int y = h / 4; y < h && row < 3; y += h / 4, ++row) for (int x = 0; x < w; x += 7) {
+        const unsigned char* a = d + ((size_t)y * w + x) * bpp; const unsigned char* b = &ref.rows[((size_t)row * w + x) * 4];
+        diff += std::abs(a[bgr ? 2 : 0] - b[0]) + std::abs(a[1] - b[1]) + std::abs(a[bgr ? 0 : 2] - b[2]); n += 3;
+    }
+    return n ? diff / n : 1e9;
+}
+static bool LoadAlt(const std::wstring& path, std::vector<AltRef>& out) {
+    Img im; if (!LoadPng(path, im) || im.w <= 0 || im.h < 4) return false;
+    AltRef r; r.path = path; r.w = im.w; r.h = im.h; r.rows.resize((size_t)3 * im.w * 4);
+    int row = 0; for (int y = im.h / 4; y < im.h && row < 3; y += im.h / 4, ++row) memcpy(&r.rows[(size_t)row * im.w * 4], &im.px[(size_t)y * im.w * 4], (size_t)im.w * 4);
+    out.push_back(std::move(r)); return true;
+}
 static void WINAPI Hook_TexImage(GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h, GLint border, GLenum fmt, GLenum type, const void* data) {
     o_TexImage(target, level, ifmt, w, h, border, fmt, type, data);
     if (target != GL_TEXTURE_2D || level != 0 || !data || type != GL_UNSIGNED_BYTE) return;
@@ -119,6 +143,8 @@ static void WINAPI Hook_TexImage(GLenum target, GLint level, GLint ifmt, GLsizei
         if (dn < 4.0) { GLint cur = 0; glGetIntegerv(GL_TEXTURE_BINDING_2D, &cur); g_naTex = (GLuint)cur; Log("경험치 보너스 아이콘 텍스처 찾음: %d", cur); }
     }
     double dq = CompareRef(g_qsRef, w, h, fmt, data), dp = CompareRef(g_provRef, w, h, fmt, data);
+    if (dq >= 4.0) for (auto& r : g_qsAlt) { double d2 = CompareAlt(r, w, h, fmt, data); if (d2 < 4.0) { Img im; if (LoadPng(r.path, im)) g_qsRef = std::move(im); dq = d2; Log("출정 지도 배경: 다른 모드 그림과 맞음 (%s)", U8(r.path).c_str()); break; } }
+    if (dp >= 4.0) for (auto& r : g_provAlt) { double d2 = CompareAlt(r, w, h, fmt, data); if (d2 < 4.0) { Img im; if (LoadPng(r.path, im)) g_provRef = std::move(im); dp = d2; Log("보급 화면 배경: 다른 모드 그림과 맞음 (%s)", U8(r.path).c_str()); break; } }
     if (dq > 1e8 && dp > 1e8) return;
     GLint cur = 0; glGetIntegerv(GL_TEXTURE_BINDING_2D, &cur);
     if (dq < 4.0) { g_qsTex = (GLuint)cur; Log("출정 지도 배경 텍스처 찾음: %d", cur); }
@@ -195,9 +221,7 @@ static bool ModOn() {
     if (!b || e < b || (e - b) / 0xC0 > 1000 || (e > b && !Readable(b, e - b))) return false;
     for (BYTE* p = b; p < e; p += 0xC0) {
         const char* n = (const char*)p;
-        // 로컬 모드는 세이브에 '제목'으로 기록됨. 개발판 제목 "The Hazy Border (WIP)", 배포판 제목 "The Misaligned World".
-        // (0.1.0 배포 DLL 은 이 빌드에서 "The Hazy Border" 문자열만 "The Misaligned " 로 바꾼 것)
-        if (!_strnicmp(n, "HazyBorder", 0x80) || !strncmp(n, "The Hazy Border", 15) || !strncmp(n, "The Misaligned ", 15)) return true;
+        if (!_strnicmp(n, "HazyBorder", 0x80) || !strncmp(n, "The Hazy Border", 15)) return true;
     }
     return false;
 }
@@ -385,7 +409,7 @@ using PFN_BindBuffer = void (APIENTRY*)(GLenum, GLuint);
 using PFN_BindVA = void (APIENTRY*)(GLuint);
 using PFN_ActiveTex = void (APIENTRY*)(GLenum);
 static PFN_BindFB p_BindFB; static PFN_UseProgram p_UseProgram; static PFN_BindBuffer p_BindBuffer; static PFN_BindVA p_BindVA; static PFN_ActiveTex p_ActiveTex;
-static void DrawQuad1080(GLuint tex, float x, float y, float w, float h, float alpha, float rgb = 1.0f) {
+static void DrawQuadUV1080(GLuint tex, float x, float y, float w, float h, float u0, float v0, float u1, float v1, float alpha, float rgb = 1.0f) {
     int ww = 1920, wh = 1080; SDL_GetWindowSize(g_win, &ww, &wh);
     int dw = ww, dh = wh; SDL_GL_GetDrawableSize(g_win, &dw, &dh);
     float k, ox, oy; Map1080(k, ox, oy);
@@ -410,8 +434,8 @@ static void DrawQuad1080(GLuint tex, float x, float y, float w, float h, float a
     float X0 = ox + x * k, Y0 = oy + y * k, X1 = X0 + w * k, Y1 = Y0 + h * k;
     glColor4f(rgb, rgb, rgb, alpha);
     glBegin(GL_QUADS);
-    glTexCoord2f(0, 0); glVertex2f(X0, Y0); glTexCoord2f(1, 0); glVertex2f(X1, Y0);
-    glTexCoord2f(1, 1); glVertex2f(X1, Y1); glTexCoord2f(0, 1); glVertex2f(X0, Y1);
+    glTexCoord2f(u0, v0); glVertex2f(X0, Y0); glTexCoord2f(u1, v0); glVertex2f(X1, Y0);
+    glTexCoord2f(u1, v1); glVertex2f(X1, Y1); glTexCoord2f(u0, v1); glVertex2f(X0, Y1);
     glEnd();
     glMatrixMode(GL_TEXTURE); glPopMatrix(); glMatrixMode(GL_MODELVIEW); glPopMatrix(); glMatrixMode(GL_PROJECTION); glPopMatrix();
     glPopAttrib();
@@ -423,6 +447,8 @@ static void DrawQuad1080(GLuint tex, float x, float y, float w, float h, float a
     if (p_BindFB) p_BindFB(GL_FRAMEBUFFER, fb);
     glViewport(vp[0], vp[1], vp[2], vp[3]);
 }
+
+static void DrawQuad1080(GLuint tex, float x, float y, float w, float h, float alpha, float rgb = 1.0f) { DrawQuadUV1080(tex, x, y, w, h, 0, 0, 1, 1, alpha, rgb); }
 
 // ---------------------------------------------------------------- 폐허 저택 (영지 배경, 1920x1080 기준)
 static const float RX0 = 1120, RY0 = 105, RX1 = 1370, RY1 = 320;
@@ -453,6 +479,9 @@ static void PushKey(Uint32 type, SDL_Keycode k, SDL_Scancode sc) {
 static const float IX0 = 0, IY0 = 0, IX1 = 175, IY1 = 175;
 static bool g_iconHover = false; static float g_iconA = 0;
 static int g_toggleStep = 0, g_toggleWait = 0;     // 지도 바꾸기: 닫기 → 다시 열기
+// 2026-12-24 16:10 입구 원정(어긋난 세계/영지 입구)을 고른 채 '원정 준비'를 누르면 그 클릭을 받아 보급 화면 없이 바로 지도 바꾸기 (사용자 16:04)
+static bool g_gateBusy = false; static ULONGLONG g_gateT = 0;
+static ULONGLONG g_closeT = 0, g_openClickT = 0; static int g_openTries = 0;
 // 출정 준비로 지도 바꾸기 (검은 화면 → 보급 화면에서 ESC → 바뀐 지도로 다시 열림)
 static bool g_gateSel = false;            // (예전 방식, 이제 안 씀)
 static uint32_t g_sel = 0;                // 게임에서 지금 골라져 있다고 보는 원정의 던전 해시 (지도를 닫아도 유지 - 게임도 선택을 기억함)
@@ -740,6 +769,22 @@ static bool Install() {
       for (int i = 0; i < 2; ++i) { if (LoadPng(modRoot + nm[i], g_gateImg[i])) BuildSamplesFrom(g_gateImg[i], g_gateSmp[i]); else Log("입구 원정 아이콘 그림 못 읽음 (%d)", i); }
       Log("입구 아이콘 비교점: 어긋난 세계 %d / 영지 %d", (int)g_gateSmp[0].size(), (int)g_gateSmp[1].size()); }
     if (!LoadPng(game + L"\\campaign\\town\\provision\\provision.background.png", g_provRef)) Log("보급 화면 배경을 못 읽음");
+    {   // 다른 모드가 바꾼 같은 이름 배경 그림 (mods\\*, 창작마당 262060\\*)
+        std::wstring common = game.substr(0, game.find_last_of(L"\\/"));
+        std::wstring roots[2] = { game + L"\\mods", common.substr(0, common.find_last_of(L"\\/")) + L"\\workshop\\content\\262060" };
+        int nq = 0, np = 0;
+        for (auto& r : roots) {
+            WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW((r + L"\\*").c_str(), &fd); if (h == INVALID_HANDLE_VALUE) continue;
+            do {
+                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == L'.') continue;
+                std::wstring m = r + L"\\" + fd.cFileName;
+                if (g_qsAlt.size() < 64 && LoadAlt(m + L"\\campaign\\town\\quest_select\\quest_select.background.png", g_qsAlt)) nq++;
+                if (g_provAlt.size() < 64 && LoadAlt(m + L"\\campaign\\town\\provision\\provision.background.png", g_provAlt)) np++;
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+        Log("다른 모드 배경 그림 후보: 출정 지도 %d, 보급 화면 %d", nq, np);
+    }
     if (!LoadPng(game + L"\\overlays\\tray_resolve_xp_bonus.png", g_naRef)) Log("tray_resolve_xp_bonus 원본을 못 읽음");
     g_ours = { Hash("hb_estate"), Hash("hb_kingdom"), Hash("hb_magitech"), Hash("hb_colossus"), Hash("hb_observatory") }; g_gate = Hash("hb_rift"); g_gateBack = Hash("hb_estate");
     Log("우리 던전 해시: hb_estate %08X hb_kingdom %08X / crypts %08X weald %08X", Hash("hb_estate"), Hash("hb_kingdom"), Hash("crypts"), Hash("weald"));
@@ -789,6 +834,7 @@ extern "C" __declspec(dllexport) void DDPLUG_OnFrame(SDL_Window* w) {
     bool qsSeen = g_qsBound; g_qsBound = 0;
     static int qsAgo = 9999; qsAgo = qsSeen ? 0 : qsAgo + 1;
     bool qsOpen = qsAgo < 3;                       // 출정 지도 배경이 최근에 그려졌음 = 지도가 열려 있음
+    if (qsOpen) { if (g_qsRun == 0) g_qsLastRun = 0; g_qsRun++; } else if (g_qsRun) { g_qsLastRun = g_qsRun; g_qsRun = 0; }
     bool provSeen = g_provBound; g_provBound = 0;
     static int provAgo = 9999; provAgo = provSeen ? 0 : provAgo + 1;
     static bool lastProv = false; bool provOpen = provAgo < 15;
@@ -805,14 +851,25 @@ extern "C" __declspec(dllexport) void DDPLUG_OnFrame(SDL_Window* w) {
     if (g_openStep > 0) {
         int ex, ey; EmbarkWin(ex, ey);
         g_injecting = true;
-        switch (g_openStep) {
-            case 1: PushMouse(SDL_MOUSEMOTION, ex, ey); g_openStep = 2; break;
+        // 2026-12-25 10:50 가끔 출정 대신 영지 건물(역마차·대장간·묘지) 창이 열림 -> 출정 자동 누르기가 영지 화면 위 건물을 누른 것.
+        //   누르기 전: 영지가 아무 창도 없는 상태(Null/ChooseBuilding)일 때만 누름. 누른 뒤 건물 창이 열리면 ESC 로 닫고 자동 누르기 그만.
+        bool townFree = (st == TownState::Idle);
+        bool bldOpen = (st == TownState::Other && g_stateVt != 0 && g_stateVt != 0xE7EE88);
+        if (bldOpen && g_openStep >= 2) {
+            Log("출정 자동 누르기 중 영지 창이 열림(%s) -> ESC 로 닫고 그만", VtName(g_stateVt));
+            PushKey(SDL_KEYDOWN, SDLK_ESCAPE, SDL_SCANCODE_ESCAPE); PushKey(SDL_KEYUP, SDLK_ESCAPE, SDL_SCANCODE_ESCAPE);
+            g_hazy = !g_hazy; ApplyLayout(g_hazy ? Mode::Hazy : Mode::Normal); g_gateBusy = false; g_openStep = 0;
+        }
+        else switch (g_openStep) {
+            case 1: if (!townFree) { if (++g_openWait > 600) { Log("영지가 다른 창 상태(%s) -> 출정 자동 누르기 취소", VtName(g_stateVt)); g_openStep = 0; } break; }
+                    g_openWait = 0; PushMouse(SDL_MOUSEMOTION, ex, ey); g_openStep = 2; break;
             case 2: PushMouse(SDL_MOUSEBUTTONDOWN, ex, ey); g_openStep = 3; break;
-            case 3: PushMouse(SDL_MOUSEBUTTONUP, ex, ey); g_openStep = 4; g_openWait = 0; g_transT = g_trans ? g_transT : NowMs(); break;
+            case 3: PushMouse(SDL_MOUSEBUTTONUP, ex, ey); g_openStep = 4; g_openWait = 0; g_openClickT = NowMs(); g_transT = g_trans ? g_transT : NowMs(); break;
             case 4: PushMouse(SDL_MOUSEMOTION, g_winMx, g_winMy); g_openStep = 5; break;
             case 5:
                 if (qsOpen) { Log("흐릿한 경계선 지도 열림"); g_openStep = 0; }
-                else if (++g_openWait > 300 && NowMs() - g_transT > 5000) { Log("출정 지도가 안 열림 → 취소"); g_hazy = false; ApplyLayout(Mode::Normal); g_openStep = 0; }
+                else if (g_openTries < 3 && NowMs() - g_openClickT > 1000) { ++g_openTries; Log("  출정 지도가 아직 안 열림 → 출정 다시 누름 (%d)", g_openTries); g_openStep = 1; }
+                else if (++g_openWait > 300 && NowMs() - g_transT > 5000 && g_openTries >= 3) { Log("출정 지도가 안 열림 → 취소"); g_hazy = false; ApplyLayout(Mode::Normal); g_openStep = 0; }
                 break;
         }
         g_injecting = false;
@@ -821,9 +878,11 @@ extern "C" __declspec(dllexport) void DDPLUG_OnFrame(SDL_Window* w) {
     if (g_toggleStep == 1) { g_injecting = true; PushKey(SDL_KEYDOWN, SDLK_ESCAPE, SDL_SCANCODE_ESCAPE); g_toggleStep = 2; g_injecting = false; }
     else if (g_toggleStep == 2) { g_injecting = true; PushKey(SDL_KEYUP, SDLK_ESCAPE, SDL_SCANCODE_ESCAPE); g_toggleStep = 3; g_toggleWait = 0; g_injecting = false; }
     else if (g_toggleStep == 3) {
-        if (!qsOpen) { Log("지도 닫힘 → 다시 열기"); g_toggleStep = 0; g_openStep = 1; }
-        else if (++g_toggleWait > 120) { Log("ESC 로 지도가 안 닫힘 → 바꾸기 취소"); g_toggleStep = 0; }
+        if (!qsOpen) { Log("지도 닫힘 → 0.5초 뒤 다시 열기"); g_toggleStep = 4; g_toggleWait = 0; g_closeT = NowMs(); g_openTries = 0; }
+        else if (++g_toggleWait > 120) { Log("ESC 로 지도가 안 닫힘 → 바꾸기 취소"); g_toggleStep = 0; if (g_gateBusy) { g_hazy = !g_hazy; ApplyLayout(g_hazy ? Mode::Hazy : Mode::Normal); } }
     }
+    // 2026-12-24 16:20 지도가 닫히는 연출 중에 출정 버튼을 누르면 게임이 무시함(16:12 로그 '출정 지도가 안 열림') -> 0.8초 기다린 뒤 누름
+    if (g_toggleStep == 4 && NowMs() - g_closeT > 500) { g_toggleStep = 0; g_openStep = 1; }
     // 모드 유지/해제: 지도 화면이 열렸다가 닫히고 잠시 지나면 끝
     if (st == TownState::None) {
         if (g_hazy) Log("영지를 떠남 → 흐릿한 경계선 모드 끝");
@@ -841,7 +900,7 @@ extern "C" __declspec(dllexport) void DDPLUG_OnFrame(SDL_Window* w) {
     bool startTrans = false;
     if (g_trans == 0 && g_openStep == 0 && g_toggleStep == 0 && selGate) {
         // (지도가 닫힌 것만으로는 시작하지 않음: 뒤로 가기 버튼으로 닫아도 지도가 닫히므로. 보급 화면이 떠야 시작)
-        if ((provOpen || st == TownState::Provisions) && !qsOpen) startTrans = true;
+        if ((provOpen || st == TownState::Provisions) && !qsOpen && g_qsLastRun >= 15) startTrans = true;   // 지도가 15프레임 넘게 보였다 닫힌 경우만 (12-18 패치)
     }
     if (startTrans) {
         bool toHazy = (g_sel == g_gate);
@@ -875,8 +934,9 @@ extern "C" __declspec(dllexport) void DDPLUG_OnFrame(SDL_Window* w) {
             case 5: if (el > 80) { g_trans = 0; } break;
         }
     }
-    {   float target = g_trans && g_trans < 5 ? 1.0f : 0.0f;
-        g_blackA += (target - g_blackA) * (target > g_blackA ? 0.35f : 0.22f);
+    if (g_gateBusy && g_toggleStep == 0 && g_openStep == 0 && (qsOpen || NowMs() - g_gateT > 12000)) { g_gateBusy = false; Log("입구 원정: 지도 바꾸기 끝 (%s)", qsOpen ? "열림" : "시간 초과"); }
+    {   float target = (g_trans && g_trans < 5) || g_gateBusy ? 1.0f : 0.0f;
+        g_blackA += (target - g_blackA) * (target > g_blackA ? 0.5f : 0.35f);   // 16:30 전환 빠르게 (0.35/0.22 -> 0.5/0.35)
         if (g_blackA < 0.01f && !g_trans) g_blackA = 0;
     }
     g_swapBg = g_hazy;
@@ -929,8 +989,10 @@ extern "C" __declspec(dllexport) void DDPLUG_OnFrame(SDL_Window* w) {
         static GLuint lastPt = 0;
         if (pt) { if (pt != lastPt) g_panelA = 0.35f; lastPt = pt; g_panelA = std::min(1.0f, g_panelA + 0.12f); }
         else { g_panelA = 0; lastPt = 0; }
+        // 2026-12-24 16:10 설명창 전체를 덮지 않고(제목·설명·목표는 게임이 hazyborder 문자열로 직접 씀) 보상 칸 자리만 균열 그림으로 (무한한 수확의 수정 그림처럼)
+        //   설명창 그림의 y 518~800 (균열 띠 + 그림 + 아래 글) 을 화면 (125, 650) 에
         if (pt) { const Img& im = pt == g_panelRiftTex ? g_panelRift : g_panelBack; float vis = MapVisibility(g_hazy ? g_parchImg : g_qsRef); static int vl = 0; if (vis < 0.98f && vl++ < 30) Log("설명창: 지도 밝기 %.2f", vis);
-          DrawQuad1080(pt, 125, 132, (float)im.w, (float)im.h, std::min(g_panelA, vis)); }
+          if (im.h >= 800) DrawQuadUV1080(pt, 125, 650, (float)im.w, 282.f, 0.f, 518.f / im.h, 1.f, 800.f / im.h, std::min(g_panelA, vis)); }
     }
     // '어긋난 세계' 원정 아이콘을 새 그림으로 덮기 (원래 지도에서 출정 지도가 열려 있을 때만)
     // 입구 원정 아이콘은 모드 파일(campaign/town/quest_select/quest_select_plot_hb_rift.png 등)로 게임이 직접 그림
@@ -943,6 +1005,21 @@ extern "C" __declspec(dllexport) int DDPLUG_OnEvent(SDL_Event* ev) {
                 ((ev->type == SDL_MOUSEBUTTONDOWN || ev->type == SDL_MOUSEBUTTONUP) && ev->button.which == kFakeId) ||
                 ((ev->type == SDL_KEYDOWN || ev->type == SDL_KEYUP) && ev->key.padding2 == 0x5A);
     if (fake) return 0;
+    // 2026-12-24 16:10 입구 원정을 고른 채 지도에서 '원정 준비' -> 게임에 안 넘기고 바로 지도 바꾸기 (보급 화면으로 안 감)
+    if ((ev->type == SDL_MOUSEBUTTONDOWN || ev->type == SDL_MOUSEBUTTONUP) && ev->button.button == SDL_BUTTON_LEFT && g_lastQsOpen && !g_lastProvOpen &&
+        g_trans == 0 && !g_gateBusy && g_openStep == 0 && g_toggleStep == 0) {
+        bool gateSel = (!g_hazy && g_sel == g_gate) || (g_hazy && g_sel == g_gateBack);
+        float k, ox, oy; Map1080(k, ox, oy);
+        float cx = (ev->button.x - ox) / k, cy = (ev->button.y - oy) / k;
+        if (gateSel && std::fabs(cx - EMBARK_X) < 130 && std::fabs(cy - EMBARK_Y) < 60) {
+            if (ev->type == SDL_MOUSEBUTTONUP) {
+                g_hazy = !g_hazy; ApplyLayout(g_hazy ? Mode::Hazy : Mode::Normal);
+                g_gateBusy = true; g_gateT = NowMs(); g_toggleStep = 1; g_sel = 0;
+                Log("입구 원정 + 원정 준비 → 보급 없이 %s 지도로 (지도 닫고 다시 열기)", g_hazy ? "흐릿한 경계선" : "원래");
+            }
+            return 1;
+        }
+    }
     // 진짜 클릭 기록 (아이콘 위치 맞추기용)
     if (ev->type == SDL_MOUSEBUTTONUP && ev->button.button == SDL_BUTTON_LEFT) {
         float k, ox, oy; Map1080(k, ox, oy);
